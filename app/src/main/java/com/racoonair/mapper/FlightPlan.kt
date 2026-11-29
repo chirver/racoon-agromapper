@@ -226,7 +226,8 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
                 val it = Item(d(0).toInt(), d(2).toInt(), d(3).toInt(), d(4), d(5), d(6), d(7), d(8), d(9), d(10))
                 if (it.command in POSITIONAL) {
                     require(it.lat in -90.0..90.0 && it.lon in -180.0..180.0) { trf("Línea %1\$s: coordenadas fuera de rango", n + 2) }
-                    require(it.alt in 0.0..150.0) { trf("Línea %1\$s: altura %2\$s m fuera de rango", n + 2, it.alt) }
+                    // La casa de Mission Planner/QGC (ítem 0, frame 0) lleva altura sobre el mar.
+                    if (!(n == 0 && it.frame == 0)) require(it.alt in 0.0..150.0) { trf("Línea %1\$s: altura %2\$s m fuera de rango", n + 2, it.alt) }
                     // Solo los waypoints necesitan coordenadas: GroundSDK escribe despegue/aterrizaje con ceros.
                     if (it.command == CMD_WAYPOINT) require(!(it.lat == 0.0 && it.lon == 0.0)) { trf("Línea %1\$s: waypoint en 0,0", n + 2) }
                 }

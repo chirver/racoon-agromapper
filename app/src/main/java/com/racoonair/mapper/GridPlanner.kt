@@ -35,7 +35,25 @@ data class Camera(
          */
         val ANAFI_THERMAL = Camera("ANAFI_THERMAL", tr("ANAFI Thermal · RGB + térmica"), 5.92, 5.92 * 4016 / 5344, 4.04, 5344, 4016, 2.5, Platform.ANAFI, 160)
         val ANAFI_4K = Camera("ANAFI_4K", tr("ANAFI 4K / USA · RGB"), 5.92, 5.92 * 4016 / 5344, 4.04, 5344, 4016, 2.5, Platform.ANAFI)
-        val ALL = listOf(SEQUOIA, ANAFI_THERMAL, ANAFI_4K)
+        /** ArduPilot: Sequoia por libre (sin cable de datos; disparo por GPS/tiempo de la propia Sequoia). */
+        val SEQUOIA_AP = Camera("SEQUOIA_AP", tr("Sequoia (multiespectral)"), 4.8, 3.6, 3.98, 1280, 960, 1.0, Platform.ARDUPILOT)
+        /** ArduPilot: cámara que define el usuario (sensor, focal, píxeles). Se guarda en los ajustes del planificador. */
+        @Volatile var CUSTOM = Camera("CUSTOM", tr("Cámara personalizada (toca para editar)"), 13.2, 8.8, 8.8, 5472, 3648, 2.0, Platform.ARDUPILOT)
+        val ALL get() = listOf(SEQUOIA, ANAFI_THERMAL, ANAFI_4K, SEQUOIA_AP, CUSTOM)
+
+        fun loadCustom(prefs: android.content.SharedPreferences) {
+            val s = prefs.getString("custom_cam", null) ?: return
+            try {
+                val o = org.json.JSONObject(s)
+                CUSTOM = CUSTOM.copy(name = o.optString("name", CUSTOM.name), sensorWidthMm = o.getDouble("sw"), sensorHeightMm = o.getDouble("sh"),
+                    focalMm = o.getDouble("f"), imageWidthPx = o.getInt("pw"), imageHeightPx = o.getInt("ph"), minIntervalS = o.getDouble("iv"))
+            } catch (_: Exception) {}
+        }
+        fun saveCustom(prefs: android.content.SharedPreferences, c: Camera) {
+            CUSTOM = c
+            prefs.edit().putString("custom_cam", org.json.JSONObject().put("name", c.name).put("sw", c.sensorWidthMm).put("sh", c.sensorHeightMm)
+                .put("f", c.focalMm).put("pw", c.imageWidthPx).put("ph", c.imageHeightPx).put("iv", c.minIntervalS).toString()).apply()
+        }
         /** La cámara por defecto de esta app: Sequoia en la de Bluegrass/Disco, ANAFI Thermal en la de ANAFI. */
         val DEFAULT get() = ALL.firstOrNull { Flavor.supports(it.platform) } ?: SEQUOIA
         fun byId(id: String?) = ALL.firstOrNull { it.id == id && Flavor.supports(it.platform) } ?: DEFAULT

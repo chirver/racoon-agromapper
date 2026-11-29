@@ -86,7 +86,9 @@ class MainActivity : Activity(), DroneLink.Listener {
         loadThermalPrefs()
         if (Session.hotspots.isEmpty()) Session.hotspots.addAll(HotspotStore.load(this))
         setContentView(buildUi())
-        if (existing == null && !Flavor.supports(Platform.BLUEGRASS_SEQUOIA)) {
+        if (existing == null && Flavor.ARDUPILOT) {
+            onLog(tr("Enchufa la radio de telemetría (o la controladora) por USB, enciende el dron y pulsa Conectar."))
+        } else if (existing == null && !Flavor.supports(Platform.BLUEGRASS_SEQUOIA)) {
             onLog(tr("Enciende el SkyController 3 y la ANAFI, conecta el mando por USB y pulsa Conectar."))
         } else if (existing == null) {
             if (!DroneLink.loadLibs()) onLog(tr("ERROR: no se pudieron cargar las librerías ARSDK."))
@@ -934,9 +936,9 @@ class MainActivity : Activity(), DroneLink.Listener {
         pl.addView(row(button(tr("Planes guardados"), C_GREY) { pickSavedPlan() }, button(tr("Cargar fichero"), C_GREY) { pickPlan() }))
         pl.addView(row(uploadBtn))
         // La Sequoia solo existe en la app de Bluegrass/Disco; en la de ANAFI la calibración es la de la térmica.
-        pl.addView(row(button(if (Flavor.FIXED_WING) tr("Calibración de cámara (Sequoia / térmica)") else tr("Calibración de la cámara térmica"), C_GREY) { onCalibrateClicked() }))
+        if (!Flavor.ARDUPILOT) pl.addView(row(button(if (Flavor.FIXED_WING) tr("Calibración de cámara (Sequoia / térmica)") else tr("Calibración de la cámara térmica"), C_GREY) { onCalibrateClicked() }))
         if (Flavor.FIXED_WING) pl.addView(row(button(tr("📷  Enviar el plan a la Sequoia (por WiFi)"), C_GREY) { onSequoiaClicked() }))
-        if (Flavor.FIXED_WING) pl.addView(row(button(tr("🌱  Prueba de NDVI en vivo (Sequoia)"), C_GREY) { onLiveNdviTest() }))
+        if (Flavor.FIXED_WING && !Flavor.ARDUPILOT) pl.addView(row(button(tr("🌱  Prueba de NDVI en vivo (Sequoia)"), C_GREY) { onLiveNdviTest() }))
         pl.addView(row(button(tr("🌤  Meteo y Kp: ¿se puede volar?"), C_BLUE) { onWeatherClicked() }))
         root.addView(pl); planCard = pl
 
@@ -1228,7 +1230,7 @@ class MainActivity : Activity(), DroneLink.Listener {
                 try { old.disconnect() } catch (_: Throwable) {}
                 link = Flavor.newLink(choice.platform, applicationContext, this)
                 Session.link = link
-                onLog(trf("Modo %1\$s", if (choice.platform == Platform.ANAFI) "ANAFI (GroundSDK)" else "Bluegrass/Disco (ARSDK)"))
+                onLog(trf("Modo %1\$s", when (choice.platform) { Platform.ANAFI -> "ANAFI (GroundSDK)"; Platform.ARDUPILOT -> "ArduPilot (MAVLink)"; else -> "Bluegrass/Disco (ARSDK)" }))
                 setViewMode(Session.showVideo && link.supportsVideo)
             }
             if (choice.platform == Platform.BLUEGRASS_SEQUOIA && !DroneLink.loadLibs()) { onLog(tr("ERROR: no se pudieron cargar las librerías ARSDK.")); return }
@@ -1290,11 +1292,35 @@ class MainActivity : Activity(), DroneLink.Listener {
         planText.text = "$planName\n${p.summary()}" + if (w.isEmpty()) "" else "\n⚠ " + w.joinToString("\n⚠ ")
     }
 
+    // ------------------------------------------------------------------ ArduPilot
+
+    /** ArduCopter no vuela planes de ala fija; ArduPlane no vuela los de multirrotor (despegue y aterrizaje verticales). */
+    private fun arduGate(p: FlightPlan, model: Int, then: () -> Unit) {
+        val native = p.items.firstOrNull()?.let { it.index == 0 && it.frame == 0 } == true
+        if (model == 0) {
+            AlertDialog.Builder(this).setTitle(tr("¿Qué dron es?"))
+                .setMessage(tr("La controladora aún no se ha identificado. Espera a que llegue su HEARTBEAT y vuelve a intentarlo."))
+                .setPositiveButton(tr("Entendido"), null).show(); return
+        }
+        if (!native && model == 4 && p.isFixedWing) {
+            AlertDialog.Builder(this).setTitle(tr("⛔ Plan de ala fija"))
+                .setMessage(tr("Este plan es de ALA FIJA (lanzamiento y aproximación para aterrizar) y estás conectado a un multirrotor. En el planificador cambia a «✚ Multirrotor» y genera el plan de nuevo."))
+                .setPositiveButton(tr("Entendido"), null).show(); return
+        }
+        if (!native && model == 5 && !p.isFixedWing) {
+            AlertDialog.Builder(this).setTitle(tr("⛔ Plan de multirrotor"))
+                .setMessage(tr("Este plan despega y aterriza en vertical y estás conectado a un ala fija. En el planificador cambia a «✈ Ala fija», fija el aterrizaje (🛬) y genera el plan de nuevo."))
+                .setPositiveButton(tr("Entendido"), null).show(); return
+        }
+        then()
+    }
+
     // ------------------------------------------------------------------ Disco (ala fija)
 
     /** La Disco no puede volar planes de multirrotor: bloquea los de este planificador y avisa con los demás. */
     private fun discoGate(p: FlightPlan, then: () -> Unit) {
         val model = link.telemetry.droneModel
+        if (Flavor.ARDUPILOT) { arduGate(p, model, then); return }
         if ((model == 1 || model == 3 || !Flavor.FIXED_WING) && p.isFixedWing) {
             AlertDialog.Builder(this).setTitle(tr("⛔ Plan de ala fija"))
                 .setMessage(tr("Este plan es para la DISCO (sin despegue, con aproximación y aterrizaje en pista). ") +
@@ -1471,8 +1497,9 @@ class MainActivity : Activity(), DroneLink.Listener {
     // ------------------------------------------------------------------ meteo + Kp
 
     private fun airframeNow(): Airframe = when (link.telemetry.droneModel) {
-        1 -> Airframe.BLUEGRASS; 2 -> Airframe.DISCO; 3 -> Airframe.ANAFI
-        else -> if (!Flavor.FIXED_WING) Airframe.ANAFI else if (prefs.getString("airframe", "BLUEGRASS") == "DISCO") Airframe.DISCO else Airframe.BLUEGRASS
+        1 -> Airframe.BLUEGRASS; 2 -> Airframe.DISCO; 3 -> Airframe.ANAFI; 4 -> Airframe.AP_COPTER; 5 -> Airframe.AP_PLANE
+        else -> if (Flavor.ARDUPILOT) (if (prefs.getString("airframe", "BLUEGRASS") == "DISCO") Airframe.AP_PLANE else Airframe.AP_COPTER)
+        else if (!Flavor.FIXED_WING) Airframe.ANAFI else if (prefs.getString("airframe", "BLUEGRASS") == "DISCO") Airframe.DISCO else Airframe.BLUEGRASS
     }
 
     /** Dónde mirar el tiempo: dron, casa del plan, primer waypoint o última posición del móvil. */
@@ -1557,7 +1584,7 @@ class MainActivity : Activity(), DroneLink.Listener {
             .setMessage(sb.toString())
             .setPositiveButton("OK", null)
             .setNeutralButton(tr("Actualizar")) { _, _ -> Session.weather = null; onWeatherClicked() }
-        if (link.telemetry.droneModel == 0 && Flavor.FIXED_WING) b.setNegativeButton(if (a == Airframe.DISCO) tr("Ver para Bluegrass") else tr("Ver para Disco")) { _, _ ->
+        if (link.telemetry.droneModel == 0 && Flavor.FIXED_WING && !Flavor.ARDUPILOT) b.setNegativeButton(if (a == Airframe.DISCO) tr("Ver para Bluegrass") else tr("Ver para Disco")) { _, _ ->
             prefs.edit().putString("airframe", if (a == Airframe.DISCO) "BLUEGRASS" else "DISCO").apply()
             showWeather(r)
         }
@@ -1570,7 +1597,7 @@ class MainActivity : Activity(), DroneLink.Listener {
     }
 
     private fun doUpload(p: FlightPlan) {
-        if (p.platform != link.platform) {
+        if (p.platform != link.platform && link.platform != Platform.ARDUPILOT) {
             AlertDialog.Builder(this).setTitle(tr("Plan de otro dron"))
                 .setMessage(trf("Este plan está hecho para %1\$s, ", if (p.platform == Platform.ANAFI) "ANAFI" else "Bluegrass/Disco (Sequoia)") +
                     trf("pero estás conectado a %1\$s. ", if (link.platform == Platform.ANAFI) "una ANAFI" else "Bluegrass/Disco") +
@@ -1590,6 +1617,8 @@ class MainActivity : Activity(), DroneLink.Listener {
     private fun onStartClicked() {
         val p = plan ?: return
         if ((link.telemetry.droneModel == 2 && !p.isFixedWing) || (link.telemetry.droneModel == 1 && p.isFixedWing)) { discoGate(p) {}; return }
+        if (Flavor.ARDUPILOT && p.items.firstOrNull()?.let { it.index == 0 && it.frame == 0 } != true &&
+            ((link.telemetry.droneModel == 5 && !p.isFixedWing) || (link.telemetry.droneModel == 4 && p.isFixedWing))) { discoGate(p) {}; return }
         val t = link.telemetry
         val issues = ArrayList<String>()
         if (!t.gpsFix) issues.add(tr("El dron NO tiene fix GPS."))
@@ -1632,7 +1661,7 @@ class MainActivity : Activity(), DroneLink.Listener {
 
         val known = t.lat != 500.0 && t.lon != 500.0 && !(t.lat == 0.0 && t.lon == 0.0)
         // La casa del plan (despegue/aterrizaje) debe ser donde está el dron AHORA.
-        val isDisco = t.droneModel == 2
+        val isDisco = t.droneModel == 2 || t.droneModel == 5
         if (isDisco && known) {
             p.landPoint?.let {
                 val dl = FlightPlan.haversine(t.lat, t.lon, it.lat, it.lon)
@@ -1712,8 +1741,12 @@ class MainActivity : Activity(), DroneLink.Listener {
         msg.append(trf("Plan: %1\$s\n%2\$s\n\n", planName, p.summary()))
         if (issues.isEmpty()) msg.append(tr("✔ Sin avisos.\n\n")) else msg.append(trf("AVISOS:\n• %1\$s\n\n", issues.joinToString("\n• ")))
         msg.append(trf("🌤 Previsión (informativa): %1\$s\nManda el viento que veas en el campo.\n\n", meteoNote))
-        msg.append(if (t.droneModel == 2) tr("La Disco ya está en el aire: al iniciar dejará los círculos e irá a la primera pasada. Marca todo para poder volar:")
-                   else tr("Si el dron está en tierra, DESPEGARÁ solo. Marca todo para poder volar:"))
+        msg.append(when (t.droneModel) {
+            2 -> tr("La Disco ya está en el aire: al iniciar dejará los círculos e irá a la primera pasada. Marca todo para poder volar:")
+            5 -> tr("Al pulsar VOLAR el avión se arma en AUTO: LÁNZALO A MANO de cara al viento; el motor arranca al detectar el lanzamiento. Marca todo para poder volar:")
+            4 -> tr("Al pulsar VOLAR el dron se arma y DESPEGA solo (GUIDED) y luego sigue la misión (AUTO). Marca todo para poder volar:")
+            else -> tr("Si el dron está en tierra, DESPEGARÁ solo. Marca todo para poder volar:")
+        })
 
         // Lista de comprobación obligatoria
         val calib = Session.calibratedAt
@@ -1721,8 +1754,10 @@ class MainActivity : Activity(), DroneLink.Listener {
             tr("Hélices bien montadas, apretadas y sin daños"),
             tr("Batería del dron cargada y bien encajada"),
             if (link.platform == Platform.ANAFI) tr("Tarjeta SD de la ANAFI con espacio y gimbal libre (sin protector)")
+            else if (link.platform == Platform.ARDUPILOT) tr("Mando RC encendido, en un modo manual a mano, y failsafes configurados")
             else tr("Sequoia encendida (luz) y con espacio en la tarjeta SD"),
             if (link.platform == Platform.ANAFI) tr("Cámara limpia y sin protector; térmica encendida unos minutos antes de volar")
+            else if (link.platform == Platform.ARDUPILOT) tr("Cámara encendida, con tarjeta y disparo configurado en la controladora (CAM_*)")
             else if (calib != null) trf("Calibración de cámara hecha (%1\$s)", calib) else tr("Calibración de cámara hecha (o asumo que no la necesito)"),
             tr("Zona despejada, sin personas debajo, y vuelo permitido (zonas UAS / ENAIRE)"),
             tr("Viento real comprobado en el campo y mando en la mano para tomar el control")

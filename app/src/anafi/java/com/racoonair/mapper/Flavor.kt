@@ -8,6 +8,7 @@ object Flavor {
     val platforms = setOf(Platform.ANAFI)
     /** Solo multirrotor (ANAFI): sin modo Disco ni selección Bluegrass/Disco. */
     const val FIXED_WING = false
+    const val ARDUPILOT = false
     fun supports(p: Platform) = p in platforms
     fun newLink(p: Platform, ctx: Context, l: DroneLink.Listener): Link = AnafiLink(ctx, l)
 }

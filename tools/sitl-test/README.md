@@ -1,0 +1,23 @@
+# Prueba de la app ArduPilot contra SITL
+
+Ejecuta el `ArduLink` real de la app en el PC (JVM) contra ArduPilot SITL por TCP: conexión, subida de la
+misión generada por el planificador, inicio, pausa/reanudar, RTL, aterrizar y desarmado.
+`stubs/` son sustitutos mínimos de `Handler`, `Looper` y `Context` de Android.
+
+```sh
+# 1. ArduPilot SITL
+git clone --depth 1 -b Copter-4.5 https://github.com/ArduPilot/ardupilot && cd ardupilot
+git submodule update --init --depth 1 modules/waf modules/mavlink modules/DroneCAN/*
+./waf configure --board sitl && ./waf copter plane
+build/sitl/bin/arducopter --model + --home 39.8628,-4.0273,530,0 \
+  --defaults Tools/autotest/default_params/copter.parm -I0 &
+
+# 2. App + prueba
+FLAVOR=ardupilot bash build-local/build_apk.sh            # deja las clases en $OUT/ardupilot/classes
+javac -d stubs-out $(find stubs -name '*.java')
+kotlinc Harness.kt -cp "stubs-out:$OUT/ardupilot/classes:$ANDROID_JAR" -d harness-out
+java -cp "stubs-out:harness-out:$OUT/ardupilot/classes:$STDLIB_JAR" HarnessKt copter      # o copter-rtl, plane, plane-land
+```
+
+Ala fija: añade `TKOFF_THR_MINACC 15` a los parámetros (la app no arma sin él) y lanza `shove.py`, que pone
+`TKOFF_THR_MINACC 0` una vez armado para que el avión simulado despegue por pista (SITL no simula el lanzamiento a mano).

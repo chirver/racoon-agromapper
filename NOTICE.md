@@ -13,6 +13,14 @@ third-party software, each under its own licence.
 | Small stand-ins: AndroidX annotations, a minimal `LocalBroadcastManager`, JSR-305 annotations, no-op `ConscryptPlatform` | written for this project | GPL-3.0 (this project) / Apache-2.0 where derived | `third_party/deps-patches` |
 | GroundSDK native library `libsdkcore.so` (+ `libc++_shared.so`) | Parrot Drones SAS (and the open-source libraries it links: arsdk-ng, pdraw, libmux, libpomp, ulog, libjpeg-turbo…) | see note below | `app/src/anafi/jniLibs` |
 
+## ArduPilot app (`FLAVOR=ardupilot`)
+
+| Component | Owner | Licence | How it gets into the APK |
+|---|---|---|---|
+| usb-serial-for-android (CP210x, FTDI, CH34x, PL2303 and CDC drivers) | Kai Morich, mik3y and contributors | MIT ([third_party/usb-serial-for-android/LICENSE.txt](third_party/usb-serial-for-android/LICENSE.txt)) | Compiled from source ([github.com/mik3y/usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android)), vendored in `third_party/usb-serial-for-android`; changes in its `PATCHES.md`. |
+| MAVLink message definitions (`mav/MavDefs.kt`: ids, CRC extras, field layout) | MAVLink project | MIT (generated code) | Generated from pymavlink's `common`/`ardupilotmega` dialect by `build-local/gen_mavdefs.py`. The MAVLink encoder/decoder itself is written for this project (GPL-3.0). |
+| ARSDK3 dex (shared code, unused by this app at run time) | Parrot SA | BSD-3-Clause | as in the Bluegrass / Disco app |
+
 ## Bluegrass / Disco app (`FLAVOR=parrot`)
 
 | Component | Owner | Licence | How it gets into the APK |

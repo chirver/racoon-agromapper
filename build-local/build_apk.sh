@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compila el APK SIN Android Studio ni Gradle (útil en entornos sin acceso a Google Maven).
 #   FLAVOR=parrot (por defecto) → «Racoon Mapper»: Bluegrass/Disco, ARSDK3. Id com.racoonair.mapper.
+#   FLAVOR=ardupilot            → «Racoon Mapper ArduPilot»: ArduCopter/ArduPlane por MAVLink (radio USB).
 #   FLAVOR=anafi                → «Racoon Mapper ANAFI»: ANAFI, GroundSDK 1.8. Id com.racoonair.mapper.anafi.
 # Requisitos (rutas por variables de entorno):
 #   KOTLINC     -> kotlinc/bin/kotlinc (Kotlin 2.0.x)
@@ -27,6 +28,7 @@ case "$FLAVOR" in
   parrot) PKG=com.racoonair.mapper; MANIFEST="$SRC/main/AndroidManifest.xml"; EXTRA_CP=""; EXTRA_PKGS="" ;;
   anafi)  PKG=com.racoonair.mapper.anafi; MANIFEST="$SRC/anafi/AndroidManifest.xml"; EXTRA_CP=":$HERE/groundsdk-deps.jar"
           EXTRA_PKGS="--extra-packages com.parrot.drone.groundsdk:com.parrot.drone.groundsdk.arsdkengine:com.parrot.drone.groundsdk.sdkcore" ;;
+  ardupilot) PKG=com.racoonair.mapper.ardupilot; MANIFEST="$SRC/ardupilot/AndroidManifest.xml"; EXTRA_CP=""; EXTRA_PKGS="" ;;
   *) echo "FLAVOR desconocido: $FLAVOR"; exit 1 ;;
 esac
 echo "== Sabor: $FLAVOR ($PKG) =="
@@ -60,6 +62,12 @@ if [ "$FLAVOR" = anafi ]; then
   [ -f "$OUT/classes/com/parrot/drone/groundsdk/GroundSdk.class" ] || { echo "ERROR compilando GroundSDK"; exit 1; }
 else
   javac -nowarn --release 8 -d "$OUT/classes" $(find "$OUT/gen" -name '*.java')
+fi
+if [ "$FLAVOR" = ardupilot ]; then
+  echo "[0c/6] usb-serial-for-android (MIT) → .class"
+  javac -nowarn --release 8 -cp "$ANDROID_JAR" -encoding UTF-8 -d "$OUT/classes" \
+    $(find "$ROOT/third_party/usb-serial-for-android/java" -name '*.java') 2>&1 | grep -v '^Note:' || true
+  [ -f "$OUT/classes/com/hoho/android/usbserial/driver/UsbSerialProber.class" ] || { echo "ERROR compilando usb-serial"; exit 1; }
 fi
 
 echo "[1/6] Kotlin → .class"

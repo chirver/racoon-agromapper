@@ -1,0 +1,607 @@
+package com.racoonair.mapper
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import com.hoho.android.usbserial.driver.CdcAcmSerialDriver
+import com.hoho.android.usbserial.driver.ProbeTable
+import com.hoho.android.usbserial.driver.UsbSerialPort
+import com.hoho.android.usbserial.driver.UsbSerialProber
+import com.hoho.android.usbserial.util.SerialInputOutputManager
+import com.racoonair.mapper.mav.MavMsg
+import com.racoonair.mapper.mav.MavParser
+import com.racoonair.mapper.mav.MavWriter
+import java.util.concurrent.Executors
+import kotlin.math.abs
+
+/**
+ * Enlace con ArduPilot (ArduCopter / ArduPlane) por MAVLink sobre una radio de telemetría USB (SiK, RFD900…)
+ * o el USB directo de la controladora. Traduce los planes de la app (formato Parrot QGC WPL 120) a una misión
+ * MAVLink y la sube con el protocolo de misiones; también acepta planes de Mission Planner/QGC (QGC WPL 110).
+ */
+class ArduLink(private val ctx: Context, @Volatile override var listener: DroneLink.Listener) : Link {
+
+    override val telemetry = DroneLink.Telemetry()
+    override val platform = Platform.ARDUPILOT
+    override var modeName = "ArduPilot"; private set
+    @Volatile override var isConnected = false; private set
+    @Volatile override var connecting = false; private set
+    @Volatile override var uploading = false; private set
+    @Volatile override var missionItemEvents = 0; private set
+
+    override val supportsVideo = false
+    override var videoSink: VideoSink? = null
+    override fun setVideoEnabled(on: Boolean) {}
+    override val supportsGoggles: Boolean get() = false
+
+    private val main = Handler(Looper.getMainLooper())
+    private val writer = MavWriter()
+    private val io = Executors.newSingleThreadExecutor()
+    private var port: UsbSerialPort? = null
+    private var ioMgr: SerialInputOutputManager? = null
+    /** Salida de bytes hacia la controladora (puerto USB, o el de pruebas contra SITL). */
+    @Volatile private var tx: ((ByteArray) -> Unit)? = null
+    private var baud = 57600
+
+    // Dron objetivo: el primer piloto automático que mande HEARTBEAT.
+    @Volatile private var tSys = 0
+    @Volatile private var tComp = 1
+    @Volatile private var vehicleType = -1   // MAV_TYPE
+    @Volatile private var customMode = -1L
+    @Volatile private var armed = false
+    @Volatile private var lastHb = 0L
+    private var landedState = 0             // EXTENDED_SYS_STATE: 0 ?, 1 en tierra, 2 en el aire, 3 despegando, 4 aterrizando
+    private var gpsFixType = 0
+    private var ekfFlags = -1
+    private var prearmOk: Boolean? = null
+    private val prearmMsgs = LinkedHashMap<String, Long>()
+    private val params = HashMap<String, Double>()
+    private var lastRadio = 0L
+
+    val isPlane get() = vehicleType == 1 || vehicleType in 19..22   // ala fija o VTOL
+    val isCopter get() = vehicleType in setOf(2, 3, 4, 13, 14, 15)
+
+    // ---------------------------------------------------------------- conexión USB
+
+    override fun connect(choice: ConnectChoice) {
+        if (isConnected || connecting) return
+        baud = if (choice == ConnectChoice.ARDUPILOT_USB_115200) 115200 else 57600
+        modeName = "ArduPilot USB $baud"
+        val um = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
+        val drivers = prober().findAllDrivers(um)
+        if (drivers.isEmpty()) { log("No veo ninguna radio de telemetría por USB. Enchúfala (cable OTG) y vuelve a pulsar Conectar."); return }
+        val drv = drivers.first()
+        val dev = drv.device
+        log("Radio USB: ${dev.productName ?: "?"} (VID %04X PID %04X), %d baudios".format(dev.vendorId, dev.productId, baud))
+        connecting = true; telemetry.connection = "conectando…"; changed()
+        if (um.hasPermission(dev)) openPort(um, drv.device) else requestPermission(um, dev)
+    }
+
+    private fun prober(): UsbSerialProber {
+        // Además de los chips conocidos (CP210x, FTDI, CH34x, PL2303), las controladoras con USB directo (CDC).
+        val t = UsbSerialProber.getDefaultProbeTable()
+        for ((vid, pid) in listOf(0x2DAE to 0x1016, 0x2DAE to 0x1058, 0x2DAE to 0x1011, 0x1209 to 0x5740, 0x1209 to 0x5741, 0x26AC to 0x0011, 0x3162 to 0x004B))
+            t.addProduct(vid, pid, CdcAcmSerialDriver::class.java)
+        return UsbSerialProber(t as ProbeTable)
+    }
+
+    private val ACTION_PERM = "com.racoonair.mapper.USB_PERMISSION"
+
+    private fun requestPermission(um: UsbManager, dev: UsbDevice) {
+        val rx = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                try { ctx.unregisterReceiver(this) } catch (_: Throwable) {}
+                if (i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) openPort(um, dev)
+                else { connecting = false; telemetry.connection = "desconectado"; log("Permiso USB denegado."); changed() }
+            }
+        }
+        ctx.registerReceiver(rx, IntentFilter(ACTION_PERM))
+        val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        um.requestPermission(dev, PendingIntent.getBroadcast(ctx, 0, Intent(ACTION_PERM).setPackage(ctx.packageName), flags))
+        log("Acepta el permiso USB que pide Android.")
+    }
+
+    private fun openPort(um: UsbManager, dev: UsbDevice) {
+        try {
+            val drv = prober().probeDevice(dev) ?: throw IllegalStateException("dispositivo USB no compatible")
+            val conn = um.openDevice(dev) ?: throw IllegalStateException("no se pudo abrir el USB")
+            val p = drv.ports.first()
+            p.open(conn)
+            p.setParameters(baud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+            try { p.dtr = true; p.rts = true } catch (_: Throwable) {}
+            port = p
+            tx = { b -> p.write(b, 500) }
+            val parser = MavParser { m -> main.post { onMessage(m) } }
+            ioMgr = SerialInputOutputManager(p, object : SerialInputOutputManager.Listener {
+                override fun onNewData(data: ByteArray) { parser.feed(data) }
+                override fun onRunError(e: Exception) { main.post { lostLink("USB: ${e.message}") } }
+            }).also { it.start() }
+            log("Puerto abierto. Esperando a la controladora (HEARTBEAT)…")
+            telemetry.connection = "esperando HEARTBEAT"; changed()
+            startTimers()
+        } catch (t: Throwable) {
+            connecting = false; telemetry.connection = "desconectado"
+            log("ERROR abriendo la radio USB: ${t.message}"); changed()
+            closePort()
+        }
+    }
+
+    /**
+     * Enlace sin USB (pruebas en el PC contra ArduPilot SITL por TCP): [write] manda bytes a la controladora;
+     * devuelve la función a la que hay que pasar los bytes que llegan.
+     */
+    fun attachStream(write: (ByteArray) -> Unit): (ByteArray) -> Unit {
+        modeName = "ArduPilot (flujo)"
+        connecting = true; tx = write
+        val parser = MavParser { m -> main.post { onMessage(m) } }
+        startTimers()
+        return { b -> parser.feed(b) }
+    }
+
+    override fun disconnect() {
+        stopTimers()
+        closePort()
+        resetTelemetry()
+        isConnected = false; connecting = false; uploading = false
+        telemetry.connection = "desconectado"; changed()
+        log("Desconectado.")
+    }
+
+    private fun closePort() {
+        tx = null
+        try { ioMgr?.stop() } catch (_: Throwable) {}
+        ioMgr = null
+        try { port?.close() } catch (_: Throwable) {}
+        port = null
+    }
+
+    private fun lostLink(why: String) {
+        if (tx == null) return
+        log("Enlace perdido: $why")
+        disconnect()
+    }
+
+    private fun send(name: String, f: Map<String, Any>) {
+        val w = tx ?: return
+        val bytes = try { writer.pack(name, f) } catch (t: Throwable) { log("MAVLink: ${t.message}"); return }
+        io.execute { try { w(bytes) } catch (_: Throwable) {} }
+    }
+
+    // ---------------------------------------------------------------- latidos y streams
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (tx == null) return
+            // Nuestro HEARTBEAT (estación de tierra): el piloto automático lo usa para el failsafe de GCS.
+            send("HEARTBEAT", mapOf("type" to 6, "autopilot" to 8, "base_mode" to 0, "custom_mode" to 0, "system_status" to 4, "mavlink_version" to 3))
+            val now = System.currentTimeMillis()
+            if (isConnected && now - lastHb > 5000) {
+                isConnected = false; telemetry.connected = false; telemetry.droneLinked = false
+                telemetry.connection = "sin señal del dron"; log("⚠ Sin HEARTBEAT del dron desde hace 5 s."); changed()
+            }
+            prearmMsgs.entries.removeAll { now - it.value > 15_000 }
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private fun startTimers() { main.removeCallbacks(tick); main.post(tick) }
+    private fun stopTimers() { main.removeCallbacks(tick); main.removeCallbacks(uploadTimeout) }
+
+    private fun requestStreams() {
+        // Igual que Mission Planner: los grupos clásicos de ArduPilot (SRx_*). 4 Hz posición, 2 Hz el resto.
+        for ((id, hz) in listOf(1 to 2, 2 to 2, 3 to 2, 6 to 4, 10 to 4, 11 to 2, 12 to 2))
+            send("REQUEST_DATA_STREAM", mapOf("target_system" to tSys, "target_component" to tComp, "req_stream_id" to id, "req_message_rate" to hz, "start_stop" to 1))
+        for (p in listOf("TKOFF_THR_MINACC", "TKOFF_THR_DELAY", "RTL_ALT", "RTL_ALTITUDE", "WPNAV_SPEED", "FS_GCS_ENABLE", "FS_LONG_ACTN", "BATT_LOW_VOLT", "AIRSPEED_CRUISE", "TRIM_ARSPD_CM", "RTL_AUTOLAND"))
+            send("PARAM_REQUEST_READ", mapOf("target_system" to tSys, "target_component" to tComp, "param_id" to p, "param_index" to -1))
+        // HOME_POSITION (242) bajo petición.
+        command(512, 242.0)
+    }
+
+    // ---------------------------------------------------------------- mensajes recibidos
+
+    private fun onMessage(m: MavMsg) {
+        if (m.name == "RADIO_STATUS") { onRadio(m); return }       // la radio SiK manda con su propio sysid
+        if (m.name == "HEARTBEAT") {
+            val ap = m.i("autopilot"); val type = m.i("type")
+            if (ap == 8 || type == 6 || type == 18 || type == 26 || type == 27) return  // GCS, cámara, gimbal, radio…
+            if (tSys == 0) { tSys = m.sysId; tComp = m.compId }
+            if (m.sysId != tSys || m.compId != tComp) return
+            lastHb = System.currentTimeMillis()
+            val first = !isConnected
+            vehicleType = type
+            val newMode = m.l("custom_mode")
+            val newArmed = (m.i("base_mode") and 0x80) != 0
+            if (newMode != customMode && customMode >= 0) log("Modo: ${modeName(newMode)}")
+            if (newArmed != armed && !first) log(if (newArmed) "ARMADO" else "Desarmado")
+            customMode = newMode; armed = newArmed
+            if (first) {
+                isConnected = true; connecting = false
+                telemetry.connected = true; telemetry.droneLinked = true
+                telemetry.droneModel = if (isPlane) 5 else 4
+                telemetry.productName = (if (isPlane) "ArduPlane" else if (isCopter) "ArduCopter" else "ArduPilot (tipo $type)")
+                telemetry.connection = "conectado"
+                log("Conectado: ${telemetry.productName} · sysid $tSys · modo ${modeName(newMode)}")
+                requestStreams()
+            }
+            updateStates(); changed(); return
+        }
+        if (m.sysId != tSys) return
+        val t = telemetry
+        when (m.name) {
+            "GLOBAL_POSITION_INT" -> {
+                val la = m.d("lat") / 1e7; val lo = m.d("lon") / 1e7
+                if (!(la == 0.0 && lo == 0.0)) { t.lat = la; t.lon = lo }
+                t.altitude = m.d("relative_alt") / 1000.0
+                val hdg = m.i("hdg"); if (hdg != 65535) t.yawDeg = hdg / 100.0
+            }
+            "VFR_HUD" -> { t.speed = m.d("groundspeed"); if (t.yawDeg.isNaN()) t.yawDeg = m.d("heading") }
+            "ATTITUDE" -> { val y = Math.toDegrees(m.d("yaw")); t.yawDeg = (y + 360) % 360 }
+            "GPS_RAW_INT" -> {
+                gpsFixType = m.i("fix_type")
+                t.gpsFix = gpsFixType >= 3
+                t.satellites = m.i("satellites_visible").let { if (it == 255) -1 else it }
+            }
+            "SYS_STATUS" -> onSysStatus(m)
+            "BATTERY_STATUS" -> m.i("battery_remaining").takeIf { it in 0..100 }?.let { t.battery = it }
+            "HOME_POSITION" -> { t.homeLat = m.d("latitude") / 1e7; t.homeLon = m.d("longitude") / 1e7 }
+            "EXTENDED_SYS_STATE" -> landedState = m.i("landed_state")
+            "EKF_STATUS_REPORT" -> ekfFlags = m.i("flags")
+            "STATUSTEXT" -> onStatusText(m)
+            "MISSION_CURRENT" -> {
+                val seq = m.i("seq")
+                val item = seqToItem.getOrNull(seq) ?: -1
+                if (item >= 0 && item != t.missionItem && planActive()) { t.missionItem = item; missionItemEvents++ }
+            }
+            "MISSION_ITEM_REACHED" -> {
+                val item = seqToItem.getOrNull(m.i("seq")) ?: -1
+                if (item >= 0) { t.missionItem = item; missionItemEvents++ }
+                if (m.i("seq") == missionCount - 1 && missionCount > 0) log("Misión: último punto alcanzado.")
+            }
+            "PARAM_VALUE" -> {
+                val id = m.s("param_id"); params[id] = m.d("param_value")
+            }
+            "COMMAND_ACK" -> onCommandAck(m)
+            "MISSION_REQUEST_INT", "MISSION_REQUEST" -> onMissionRequest(m.i("seq"))
+            "MISSION_ACK" -> onMissionAck(m.i("type"))
+            "WIND" -> {}
+            else -> return
+        }
+        updateStates()
+        changed()
+    }
+
+    private fun onRadio(m: MavMsg) {
+        // SiK: rssi/remrssi en unidades de la radio (≈ dBm = rssi/1,9 − 127); margen = rssi − ruido.
+        val loc = m.i("rssi"); val rem = m.i("remrssi")
+        val margin = minOf(loc - m.i("noise"), rem - m.i("remnoise"))
+        telemetry.rssi = (minOf(loc, rem) / 1.9 - 127).toInt()
+        telemetry.linkQuality = when { margin >= 30 -> 5; margin >= 20 -> 4; margin >= 12 -> 3; margin >= 6 -> 2; else -> 1 }
+        lastRadio = System.currentTimeMillis()
+        changed()
+    }
+
+    private val SENSOR_BITS = listOf(
+        0x01 to "IMU", 0x02 to "IMU", 0x04 to tr("Magnetómetro"), 0x08 to tr("Barómetro"), 0x20 to "GPS", 0x10000 to "AHRS"
+    )
+
+    private fun onSysStatus(m: MavMsg) {
+        val t = telemetry
+        m.i("battery_remaining").takeIf { it in 0..100 }?.let { t.battery = it }
+        val present = m.l("onboard_control_sensors_present"); val enabled = m.l("onboard_control_sensors_enabled")
+        val health = m.l("onboard_control_sensors_health")
+        t.sensors.clear()
+        for ((bit, name) in SENSOR_BITS) if (present and bit.toLong() != 0L && enabled and bit.toLong() != 0L) {
+            val ok = health and bit.toLong() != 0L
+            t.sensors[name] = (t.sensors[name] ?: true) && ok
+        }
+        // Bit 28: comprobaciones previas al armado (PreArm) superadas.
+        val pre = 0x10000000L
+        if (present and pre != 0L) prearmOk = health and pre != 0L
+        // ArduPilot marca el compás sin calibrar como sensor no sano; el texto PreArm lo concreta.
+        t.magnetoCalibrationRequired = prearmMsgs.keys.any { it.contains("Compass not calibrated", true) || it.contains("Compass offsets", true) }
+    }
+
+    private fun onStatusText(m: MavMsg) {
+        val txt = m.s("text").trim(); val sev = m.i("severity")
+        if (txt.isEmpty()) return
+        if (txt.startsWith("PreArm", true) || txt.startsWith("Arm:", true)) {
+            if (prearmMsgs.put(txt, System.currentTimeMillis()) == null) log("⚠ $txt")
+            return
+        }
+        if (txt.startsWith("ArduCopter") || txt.startsWith("ArduPlane")) { telemetry.productName = txt.substringBefore(" (").trim() }
+        log((if (sev <= 3) "⛔ " else if (sev == 4) "⚠ " else "") + txt)
+    }
+
+    /** Traduce el estado de ArduPilot a los campos que entiende la pantalla de vuelo (los de Parrot). */
+    private fun updateStates() {
+        val t = telemetry
+        val air = armed && when (landedState) { 2, 3, 4 -> true; 1 -> false; else -> t.altitude > 2.0 || t.speed > 3.0 }
+        t.flyingStateRaw = when {
+            !armed -> 0
+            landedState == 3 -> 1
+            landedState == 4 -> 4
+            air -> 3
+            else -> 7                     // armado en tierra: «motores arrancando»
+        }
+        t.flyingState = when (t.flyingStateRaw) { 0 -> "en tierra"; 1 -> "despegando"; 3 -> "volando"; 4 -> "aterrizando"; else -> "armado en tierra" }
+        val mode = modeName(customMode)
+        t.navigateHome = when {
+            mode == "RTL" || mode == "SMART_RTL" || mode == "AUTO_RTL" -> "en curso"
+            t.homeLat != 500.0 -> "disponible"
+            else -> "no disponible"
+        }
+        val auto = mode == "AUTO"
+        t.planStateRaw = when {
+            auto && armed -> 0
+            pausedByApp && armed -> 2
+            missionUploaded -> 3
+            else -> 1
+        }
+        if (!armed) pausedByApp = false
+        t.planPlaying = t.planStateRaw == 0
+        t.planState = when (t.planStateRaw) { 0 -> "EJECUTANDO"; 2 -> "PAUSADO"; 3 -> "CARGADO"; else -> "PARADO" }
+        // Comprobaciones para la lista previa al vuelo.
+        t.components.clear()
+        prearmOk?.let { t.components["PreArm"] = it }
+        if (ekfFlags >= 0) t.components["EKF"] = (ekfFlags and 0x08) != 0 && (ekfFlags and 0x10) != 0 // pos. horizontal rel. y abs.
+        t.components["GPS 3D"] = gpsFixType >= 3
+        t.planAvailable = missionUploaded
+        t.extraAlerts.clear()
+        prearmMsgs.keys.take(3).forEach { t.extraAlerts.add("⚠ $it") }
+        if (armed && ekfFlags >= 0 && (ekfFlags and 0x10) == 0) t.extraAlerts.add("⛔ EKF sin posición absoluta")
+    }
+
+    private fun planActive() = telemetry.planStateRaw == 0 || telemetry.planStateRaw == 2
+
+    // ---------------------------------------------------------------- modos
+
+    private val COPTER_MODES = mapOf(0L to "STABILIZE", 1L to "ACRO", 2L to "ALT_HOLD", 3L to "AUTO", 4L to "GUIDED", 5L to "LOITER",
+        6L to "RTL", 7L to "CIRCLE", 9L to "LAND", 11L to "DRIFT", 13L to "SPORT", 14L to "FLIP", 15L to "AUTOTUNE", 16L to "POSHOLD",
+        17L to "BRAKE", 18L to "THROW", 19L to "AVOID_ADSB", 20L to "GUIDED_NOGPS", 21L to "SMART_RTL", 22L to "FLOWHOLD", 23L to "FOLLOW",
+        24L to "ZIGZAG", 25L to "SYSTEMID", 26L to "AUTOROTATE", 27L to "AUTO_RTL")
+    private val PLANE_MODES = mapOf(0L to "MANUAL", 1L to "CIRCLE", 2L to "STABILIZE", 3L to "TRAINING", 4L to "ACRO", 5L to "FBWA",
+        6L to "FBWB", 7L to "CRUISE", 8L to "AUTOTUNE", 10L to "AUTO", 11L to "RTL", 12L to "LOITER", 13L to "TAKEOFF", 14L to "AVOID_ADSB",
+        15L to "GUIDED", 17L to "QSTABILIZE", 18L to "QHOVER", 19L to "QLOITER", 20L to "QLAND", 21L to "QRTL", 22L to "QAUTOTUNE", 23L to "QACRO",
+        16L to "INICIANDO", 24L to "THERMAL", 25L to "LOITER_ALT_QLAND")
+
+    fun modeName(m: Long): String = if (m < 0) "—" else (if (isPlane) PLANE_MODES[m] else COPTER_MODES[m]) ?: "modo $m"
+    private fun modeNumber(name: String): Long? = (if (isPlane) PLANE_MODES else COPTER_MODES).entries.firstOrNull { it.value == name }?.key
+
+    private fun setMode(name: String): Boolean {
+        val n = modeNumber(name) ?: run { log("Modo $name no existe en este vehículo."); return false }
+        // MAV_CMD_DO_SET_MODE (176): base_mode con «custom mode» habilitado.
+        command(176, 1.0, n.toDouble())
+        return true
+    }
+
+    // ---------------------------------------------------------------- órdenes
+
+    private val pendingAcks = HashMap<Int, (Int) -> Unit>()
+
+    private fun command(cmd: Int, p1: Double = 0.0, p2: Double = 0.0, p3: Double = 0.0, p4: Double = 0.0,
+                        p5: Double = 0.0, p6: Double = 0.0, p7: Double = 0.0, onAck: ((Int) -> Unit)? = null) {
+        if (onAck != null) pendingAcks[cmd] = onAck
+        send("COMMAND_LONG", mapOf("target_system" to tSys, "target_component" to tComp, "command" to cmd, "confirmation" to 0,
+            "param1" to p1, "param2" to p2, "param3" to p3, "param4" to p4, "param5" to p5, "param6" to p6, "param7" to p7))
+    }
+
+    private val ACK_TXT = arrayOf("aceptada", "temporalmente rechazada", "denegada", "no soportada", "fallida", "en curso", "cancelada")
+
+    private fun onCommandAck(m: MavMsg) {
+        val cmd = m.i("command"); val r = m.i("result")
+        pendingAcks.remove(cmd)?.invoke(r)
+        if (r != 0 && r != 5 && cmd != 512) log("La controladora responde a la orden $cmd: ${ACK_TXT.getOrElse(r) { "resultado $r" }}")
+    }
+
+    override fun startMission() {
+        if (!isConnected) { log("No conectado."); return }
+        if (!missionUploaded) { log("Primero sube el plan al dron."); return }
+        if (armed && modeName(customMode) != "AUTO") {
+            // En el aire (p. ej. tras una pausa): seguir la misión.
+            log("Continuando la misión (AUTO)."); pausedByApp = false; setMode("AUTO"); return
+        }
+        if (isPlane) startPlane() else startCopter()
+    }
+
+    /**
+     * Multirrotor: como QGroundControl con ArduCopter. GUIDED → armar → despegue (NAV_TAKEOFF) → AUTO.
+     * Así no hace falta AUTO_OPTIONS para armar en AUTO y el dron sube antes de empezar la misión.
+     */
+    private fun startCopter() {
+        val alt = takeoffAlt.coerceIn(3.0, 120.0)
+        log("Inicio: GUIDED → armar → despegue a %.0f m → AUTO".format(alt))
+        setMode("GUIDED")
+        main.postDelayed({
+            if (modeName(customMode) != "GUIDED") { log("⛔ No entra en GUIDED (¿sin GPS/EKF?). No se arma."); return@postDelayed }
+            command(400, 1.0, onAck = { r ->
+                if (r != 0) { log("⛔ No se pudo armar (${ACK_TXT.getOrElse(r) { "$r" }}). Revisa los mensajes PreArm."); return@command }
+                main.postDelayed({
+                    command(22, p7 = alt, onAck = { r2 ->
+                        if (r2 != 0) { log("⛔ Despegue rechazado (${ACK_TXT.getOrElse(r2) { "$r2" }})."); return@command }
+                        log("Despegando…")
+                        waitForAltitude(alt, System.currentTimeMillis())
+                    })
+                }, 1500)
+            })
+        }, 1200)
+    }
+
+    private fun waitForAltitude(target: Double, t0: Long) {
+        if (!armed) { log("⛔ Se ha desarmado durante el despegue."); return }
+        val a = telemetry.altitude
+        if ((!a.isNaN() && a >= minOf(target * 0.8, target - 1.0)) || System.currentTimeMillis() - t0 > 40_000) {
+            log("Altura alcanzada: empieza la misión (AUTO)."); setMode("AUTO"); return
+        }
+        main.postDelayed({ waitForAltitude(target, t0) }, 500)
+    }
+
+    /**
+     * Ala fija (lanzamiento a mano): AUTO → armar. El NAV_TAKEOFF de la misión espera al lanzamiento si
+     * TKOFF_THR_MINACC > 0; si es 0, el motor arrancaría a fondo en la mano, así que no se arma.
+     */
+    private fun startPlane() {
+        val minAcc = params["TKOFF_THR_MINACC"]
+        if (minAcc == null) { log("Leyendo parámetros del avión… vuelve a pulsar INICIAR en unos segundos."); requestStreams(); return }
+        if (minAcc <= 0.0) {
+            log("⛔ TKOFF_THR_MINACC = 0: al armar en AUTO el motor arrancaría A FONDO en la mano. Pon TKOFF_THR_MINACC = 15 y TKOFF_THR_DELAY = 2 (Mission Planner) para el lanzamiento a mano.")
+            return
+        }
+        log("Inicio: AUTO → armar. LANZA EL AVIÓN de cara al viento: el motor arranca al detectar el lanzamiento.")
+        setMode("AUTO")
+        main.postDelayed({
+            if (modeName(customMode) != "AUTO") { log("⛔ No entra en AUTO. No se arma."); return@postDelayed }
+            command(400, 1.0, onAck = { r ->
+                if (r != 0) log("⛔ No se pudo armar (${ACK_TXT.getOrElse(r) { "$r" }}). Revisa los mensajes PreArm.")
+                else log("Armado en AUTO: esperando el lanzamiento.")
+            })
+        }, 1200)
+    }
+
+    @Volatile private var pausedByApp = false
+
+    override fun pauseMission() {
+        if (!armed) return
+        pausedByApp = true
+        setMode(if (isPlane) "LOITER" else "BRAKE"); log("Misión en pausa.")
+    }
+
+    override fun resumeMission() { pausedByApp = false; setMode("AUTO"); log("Misión reanudada (AUTO).") }
+
+    override fun stopMission() {
+        pausedByApp = false
+        if (armed) { setMode("LOITER"); log("Misión detenida: el dron queda en LOITER.") }
+    }
+
+    override fun returnHome() { pausedByApp = false; setMode("RTL"); log("Vuelta a casa (RTL).") }
+    override fun cancelReturnHome() { setMode("LOITER"); log("Vuelta a casa cancelada: LOITER.") }
+
+    override fun land() {
+        if (isPlane) {
+            if (missionUploaded && landSeq > 0) {
+                // Salta al punto de alineación de la misión (MAV_CMD_DO_SET_MISSION_CURRENT) y sigue en AUTO.
+                command(224, landSeq.toDouble(), onAck = { r ->
+                    if (r != 0) { log("No acepta saltar al aterrizaje: RTL."); setMode("RTL") }
+                    else { setMode("AUTO"); log("Aterrizando: secuencia de aterrizaje de la misión.") }
+                })
+            } else {
+                // MAV_CMD_DO_LAND_START: la secuencia de aterrizaje que tenga la misión (planes de Mission Planner).
+                command(189, onAck = { r -> if (r != 0) { log("Sin secuencia de aterrizaje en la misión: RTL (círculos sobre la casa)."); setMode("RTL") } else log("Aterrizando (secuencia de la misión).") })
+            }
+        } else { setMode("LAND"); log("Aterrizando (LAND).") }
+    }
+
+    override fun emergency() {
+        // Desarmado forzado (21196): CORTA MOTORES aunque esté en el aire.
+        command(400, 0.0, 21196.0); log("⛔ DESARMADO FORZADO (motores cortados).")
+    }
+
+    override fun setReturnHomeOnDisconnect(on: Boolean) {
+        log("En ArduPilot esto es el failsafe de radio/GCS (FS_THR_ENABLE, FS_GCS_ENABLE${if (isPlane) ", FS_LONG_ACTN" else ""}): configúralo en Mission Planner.")
+    }
+
+    override fun cameraCalibration() {
+        log("Calibraciones de ArduPilot (brújula, acelerómetros): llegarán en la siguiente versión; mientras, con Mission Planner.")
+    }
+
+    // ---------------------------------------------------------------- subida de la misión
+
+    private var mission: List<ArduMission.Item> = emptyList()
+    private var seqToItem: List<Int> = emptyList()
+    private var missionCount = 0
+    private var missionUploaded = false
+    private var takeoffAlt = 10.0
+    private var landSeq = -1
+    private var uploadDone: ((Boolean) -> Unit)? = null
+    private var lastReq = 0L
+    private var uploadStarted = 0L
+    private var countSends = 0
+
+    override fun uploadPlan(plan: FlightPlan, done: (Boolean) -> Unit) {
+        if (!isConnected) { log("No conectado."); done(false); return }
+        if (uploading) { log("Ya hay una subida en curso."); return }
+        if (planActive()) { log("Hay una misión en marcha: no se cambia en vuelo."); done(false); return }
+        val home = if (telemetry.homeLat != 500.0) LatLon(telemetry.homeLat, telemetry.homeLon)
+                   else if (telemetry.lat != 500.0) LatLon(telemetry.lat, telemetry.lon) else null
+        val landStart = (params["RTL_AUTOLAND"] ?: 0.0) > 0.0
+        val conv = try { ArduMission.convert(plan, home, isPlane, landStart) } catch (t: Throwable) { log("⛔ ${t.message}"); done(false); return }
+        conv.notes.forEach { log(it) }
+        mission = conv.items; seqToItem = conv.seqToItem; landSeq = conv.landSeq; missionCount = mission.size; takeoffAlt = conv.takeoffAlt
+        missionUploaded = false
+        uploading = true; uploadDone = done; uploadStarted = System.currentTimeMillis(); lastReq = uploadStarted; countSends = 1
+        log("Subiendo misión: $missionCount ítems (${if (isPlane) "ArduPlane" else "ArduCopter"})…")
+        sendCount()
+        main.postDelayed(uploadTimeout, 1500)
+    }
+
+    private fun sendCount() = send("MISSION_COUNT", mapOf("target_system" to tSys, "target_component" to tComp, "count" to missionCount, "mission_type" to 0))
+
+    private val uploadTimeout = object : Runnable {
+        override fun run() {
+            if (!uploading) return
+            val now = System.currentTimeMillis()
+            if (now - uploadStarted > 45_000) { finishUpload(false, "la subida no terminó en 45 s"); return }
+            // Sin peticiones desde hace un rato: repetir el MISSION_COUNT (la radio puede haber perdido paquetes).
+            if (now - lastReq > 2500) {
+                if (countSends >= 6) { finishUpload(false, "la controladora no pide los ítems"); return }
+                countSends++; lastReq = now; sendCount()
+            }
+            main.postDelayed(this, 500)
+        }
+    }
+
+    private fun onMissionRequest(seq: Int) {
+        if (!uploading) return
+        lastReq = System.currentTimeMillis()
+        val it = mission.getOrNull(seq) ?: return
+        send("MISSION_ITEM_INT", mapOf("target_system" to tSys, "target_component" to tComp, "seq" to seq, "frame" to it.frame,
+            "command" to it.command, "current" to 0, "autocontinue" to 1,
+            "param1" to it.p1, "param2" to it.p2, "param3" to it.p3, "param4" to it.p4,
+            "x" to it.x, "y" to it.y, "z" to it.z, "mission_type" to 0))
+    }
+
+    private val MISSION_RESULTS = arrayOf("aceptada", "error", "frame no soportado", "orden no soportada", "sin espacio", "inválida",
+        "parámetro 1", "parámetro 2", "parámetro 3", "parámetro 4", "x/lat", "y/lon", "z/alt", "secuencia", "denegada", "operación cancelada")
+
+    private fun onMissionAck(type: Int) {
+        if (!uploading) return
+        if (type == 0) finishUpload(true, null) else finishUpload(false, "la controladora rechaza la misión: ${MISSION_RESULTS.getOrElse(type) { "código $type" }}")
+    }
+
+    private fun finishUpload(ok: Boolean, err: String?) {
+        uploading = false
+        main.removeCallbacks(uploadTimeout)
+        missionUploaded = ok
+        log(if (ok) "Plan subido ✓ (${missionCount} ítems)." else "⛔ ERROR subiendo: $err")
+        telemetry.missionItem = -1
+        updateStates(); changed()
+        val d = uploadDone; uploadDone = null; d?.invoke(ok)
+    }
+
+    // ---------------------------------------------------------------- utilidades
+
+    private fun resetTelemetry() {
+        val t = telemetry
+        t.connected = false; t.droneLinked = false; t.battery = -1; t.gpsFix = false; t.satellites = -1
+        t.flyingState = "—"; t.flyingStateRaw = -1; t.altitude = Double.NaN; t.lat = 500.0; t.lon = 500.0
+        t.speed = Double.NaN; t.yawDeg = Double.NaN; t.linkQuality = -1; t.rssi = 0; t.homeLat = 500.0; t.homeLon = 500.0
+        t.planState = "—"; t.planStateRaw = -1; t.planPlaying = false; t.planError = ""; t.missionItem = -1
+        t.magnetoCalibrationRequired = null; t.planAvailable = null; t.components.clear(); t.sensors.clear(); t.extraAlerts.clear()
+        t.navigateHome = "—"; t.productName = ""; t.droneModel = 0
+        tSys = 0; vehicleType = -1; customMode = -1; armed = false; landedState = 0; gpsFixType = 0; ekfFlags = -1; prearmOk = null
+        prearmMsgs.clear(); params.clear(); missionUploaded = false; pausedByApp = false
+    }
+
+    private fun changed() { if (Looper.myLooper() == Looper.getMainLooper()) listener.onTelemetry(telemetry) else main.post { listener.onTelemetry(telemetry) } }
+
+    private fun log(msg: String) {
+        Crumbs.write("ardupilot: $msg")
+        if (Looper.myLooper() == Looper.getMainLooper()) listener.onLog(msg) else main.post { listener.onLog(msg) }
+    }
+}

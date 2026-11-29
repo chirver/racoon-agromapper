@@ -40,7 +40,36 @@ class PlannerActivity : Activity(), MapView.Listener {
     private lateinit var fAlt: EditText
     private lateinit var cameraSpinner: android.widget.Spinner
     /** Cámaras de los drones que maneja ESTA app. */
-    private val cameras = Camera.ALL.filter { Flavor.supports(it.platform) }
+    private val cameras: MutableList<Camera> by lazy { Camera.loadCustom(prefs); Camera.ALL.filter { Flavor.supports(it.platform) }.toMutableList() }
+
+    /** ArduPilot: datos de la cámara propia (sensor, focal, píxeles, intervalo mínimo). */
+    private fun customCameraDialog() {
+        val c = Camera.CUSTOM
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val name = EditText(this).apply { setText(c.name); setTextColor(C_TEXT) }
+        box.addView(TextView(this).apply { text = tr("Nombre"); setTextColor(C_DIM); textSize = 11f }); box.addView(name)
+        val (v1, sw) = field(tr("Ancho del sensor (mm)"), fmt(c.sensorWidthMm))
+        val (v2, sh) = field(tr("Alto del sensor (mm)"), fmt(c.sensorHeightMm))
+        val (v3, fl) = field(tr("Focal real (mm, no la equivalente)"), fmt(c.focalMm))
+        val (v4, pw) = field(tr("Ancho de la foto (px)"), c.imageWidthPx.toString())
+        val (v5, ph) = field(tr("Alto de la foto (px)"), c.imageHeightPx.toString())
+        val (v6, iv) = field(tr("Intervalo mínimo entre fotos (s)"), fmt(c.minIntervalS))
+        listOf(v1, v2, v3, v4, v5, v6).forEach { box.addView(it) }
+        AlertDialog.Builder(this).setTitle(tr("Cámara personalizada")).setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton(tr("Cancelar"), null)
+            .setPositiveButton(tr("Guardar")) { _, _ ->
+                val nc = try {
+                    c.copy(name = name.text.toString().ifBlank { c.name }, sensorWidthMm = num(sw)!!, sensorHeightMm = num(sh)!!, focalMm = num(fl)!!,
+                        imageWidthPx = num(pw)!!.toInt(), imageHeightPx = num(ph)!!.toInt(), minIntervalS = num(iv)!!)
+                } catch (_: Exception) { Toast.makeText(this, tr("Revisa los números"), Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                if (nc.sensorWidthMm <= 0 || nc.focalMm <= 0 || nc.imageWidthPx <= 0 || nc.imageHeightPx <= 0 || nc.minIntervalS <= 0) {
+                    Toast.makeText(this, tr("Revisa los números"), Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                Camera.saveCustom(prefs, nc)
+                val i = cameras.indexOfFirst { it.id == "CUSTOM" }
+                if (i >= 0) { cameras[i] = nc; (cameraSpinner.adapter as? android.widget.ArrayAdapter<*>)?.notifyDataSetChanged() }
+                recompute()
+            }.show()
+    }
     private lateinit var fFront: EditText
     private lateinit var fSide: EditText
     private lateinit var fSpeed: EditText
@@ -216,7 +245,12 @@ class PlannerActivity : Activity(), MapView.Listener {
             }.apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
             setSelection(cameras.indexOf(p.camera).coerceAtLeast(0))
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(pv: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { scheduleRecompute() }
+                private var first = true
+                override fun onItemSelected(pv: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    if (!first && cameras.getOrNull(pos)?.id == "CUSTOM") customCameraDialog()
+                    first = false
+                    scheduleRecompute()
+                }
                 override fun onNothingSelected(pv: android.widget.AdapterView<*>?) {}
             }
         }
@@ -256,8 +290,8 @@ class PlannerActivity : Activity(), MapView.Listener {
         arrange(resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
         // El modo sale del dron conectado si se sabe; si no, el último elegido.
         when (Session.link?.telemetry?.droneModel) {
-            1 -> prefs.edit().putString("airframe", "BLUEGRASS").apply()
-            2 -> prefs.edit().putString("airframe", "DISCO").apply()
+            1, 4 -> prefs.edit().putString("airframe", "BLUEGRASS").apply()
+            2, 5 -> prefs.edit().putString("airframe", "DISCO").apply()
         }
         updateAirframeUi()
         return frame
@@ -611,7 +645,9 @@ class PlannerActivity : Activity(), MapView.Listener {
     private val isDisco get() = Flavor.FIXED_WING && prefs.getString("airframe", "BLUEGRASS") == "DISCO"
 
     private fun updateAirframeUi() {
-        airBtn.text = if (!Flavor.FIXED_WING) tr("✚ ANAFI") else if (isDisco) tr("✈ Disco") else tr("✚ Bluegrass")
+        airBtn.text = if (!Flavor.FIXED_WING) tr("✚ ANAFI")
+            else if (Flavor.ARDUPILOT) (if (isDisco) tr("✈ Ala fija") else tr("✚ Multirrotor"))
+            else if (isDisco) tr("✈ Disco") else tr("✚ Bluegrass")
         setBtnColor(airBtn, if (isDisco) C_AMBER else C_BLUE)
         discoRow.visibility = if (isDisco) View.VISIBLE else View.GONE
         camBtn.text = if (Session.fixedWing.droneCamera) tr("📷 Dron") else tr("📷 Libre")
