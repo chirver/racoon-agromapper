@@ -202,6 +202,8 @@ class PlannerActivity : Activity(), MapView.Listener {
         top.addView(TextView(this).apply {
             text = tr("Planificar zona"); setTextColor(C_TEXT); textSize = 19f; typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(button(tr("🔍 Buscar"), C_BLUE) { searchDialog() })
+        top.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
         top.addView(button(tr("Cerrar"), C_GREY) { finish() })
         root.addView(top); topBar = top
 
@@ -210,6 +212,7 @@ class PlannerActivity : Activity(), MapView.Listener {
         map.polygon = zone.toList()
         map.base = if (prefs.getString("capa_base", "PNOA") == "ESRI") TileLayer.ESRI else TileLayer.PNOA
         map.showSigpac = prefs.getBoolean("capa_sigpac", false)
+        map.showLabels = prefs.getBoolean("capa_nombres", true)
         root.addView(map, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.15f))
 
         val tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(4), dp(8), 0) }
@@ -448,6 +451,56 @@ class PlannerActivity : Activity(), MapView.Listener {
             }.show()
     }
 
+    // ---------------------------------------------------------------- buscador
+
+    private fun searchDialog() {
+        val e = EditText(this).apply {
+            hint = tr("Pueblo, paraje, dirección o coordenadas")
+            setSingleLine(); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setText(prefs.getString("ultima_busqueda", "")); selectAll()
+        }
+        val box = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e, LinearLayout.LayoutParams(-1, -2)) }
+        val dlg = AlertDialog.Builder(this).setTitle(tr("Buscar en el mapa")).setView(box)
+            .setNegativeButton(tr("Cancelar"), null).setPositiveButton(tr("Buscar"), null).create()
+        val go = {
+            val q = e.text.toString().trim()
+            if (q.length >= 2) { dlg.dismiss(); prefs.edit().putString("ultima_busqueda", q).apply(); runSearch(q) }
+        }
+        e.setOnEditorActionListener { _, _, _ -> go(); true }
+        dlg.setOnShowListener { dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { go() } }
+        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dlg.show(); e.requestFocus()
+    }
+
+    private fun runSearch(q: String) {
+        Geocode.parseCoords(q)?.let { goTo(it); return }
+        Toast.makeText(this, tr("Buscando…"), Toast.LENGTH_SHORT).show()
+        Thread {
+            val res = try { Geocode.search(q, I18n.lang) } catch (t: Throwable) { null }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                when {
+                    res == null -> Toast.makeText(this, tr("No se pudo buscar: ¿hay internet?"), Toast.LENGTH_LONG).show()
+                    res.isEmpty() -> Toast.makeText(this, trf("No encuentro «%1\$s»", q), Toast.LENGTH_LONG).show()
+                    res.size == 1 -> goTo(res[0])
+                    else -> AlertDialog.Builder(this).setTitle(trf("Resultados para «%1\$s»", q))
+                        .setItems(res.map { it.name }.toTypedArray()) { _, w -> goTo(res[w]) }
+                        .setNegativeButton(tr("Cancelar"), null).show()
+                }
+            }
+        }.start()
+    }
+
+    /** Tras buscar un sitio, el primer GPS ya no devuelve el mapa a donde está el móvil. */
+    private var searched = false
+
+    private fun goTo(p: Geocode.Place) {
+        searched = true
+        map.setCenter(LatLon(p.lat, p.lon), p.zoom)
+        Crumbs.write("buscar: ${p.name.take(60)} (z %.0f)".format(p.zoom))
+        Toast.makeText(this, p.name.substringBefore(',') + tr(" · datos © OpenStreetMap"), Toast.LENGTH_SHORT).show()
+    }
+
     // ---------------------------------------------------------------- mapas sin conexión
 
     private fun offlineDialog() {
@@ -455,6 +508,7 @@ class PlannerActivity : Activity(), MapView.Listener {
         val items = arrayOf(
             tr("📥 Descargar la zona que se ve ahora"),
             trf("Ortofoto: %1\$s", if (map.base == TileLayer.PNOA) "PNOA (IGN) ✓ · cambiar a Esri" else "Esri ✓ · cambiar a PNOA (IGN)"),
+            if (map.showLabels) tr("Nombres de pueblos: SÍ · ocultar") else tr("Nombres de pueblos: NO · mostrar"),
             trf("🗑 Borrar mapas guardados (%1\$s MB)", "%.0f".format(mb))
         )
         AlertDialog.Builder(this).setTitle(tr("Mapas sin conexión")).setItems(items) { _, w ->
@@ -464,7 +518,11 @@ class PlannerActivity : Activity(), MapView.Listener {
                     map.base = if (map.base == TileLayer.PNOA) TileLayer.ESRI else TileLayer.PNOA
                     prefs.edit().putString("capa_base", map.base.name).apply()
                 }
-                2 -> AlertDialog.Builder(this).setMessage(tr("¿Borrar todos los mapas guardados en el móvil?"))
+                2 -> {
+                    map.showLabels = !map.showLabels
+                    prefs.edit().putBoolean("capa_nombres", map.showLabels).apply()
+                }
+                3 -> AlertDialog.Builder(this).setMessage(tr("¿Borrar todos los mapas guardados en el móvil?"))
                     .setNegativeButton(tr("No"), null).setPositiveButton(tr("Borrar")) { _, _ ->
                         MapView.clearCache(filesDir); map.retryFailed(); Toast.makeText(this, tr("Mapas borrados"), Toast.LENGTH_SHORT).show()
                     }.show()
@@ -929,7 +987,7 @@ class PlannerActivity : Activity(), MapView.Listener {
             val first = phonePos == null
             phonePos = LatLon(l.latitude, l.longitude)
             map.phone = phonePos
-            if (first) { if (zone.isEmpty() && dronePos() == null) map.setCenter(phonePos!!, 17.0); recompute() }
+            if (first) { if (zone.isEmpty() && dronePos() == null && !searched) map.setCenter(phonePos!!, 17.0); recompute() }
         }
         @Deprecated("API antigua") override fun onStatusChanged(p: String?, s: Int, b: Bundle?) {}
         override fun onProviderEnabled(p: String) {}

@@ -1031,5 +1031,17 @@
  "Sequoia (multiespectral)": "Sequoia (multispettrale)",
  "⛔ Plan de multirrotor": "⛔ Piano per multirotore",
  "✈ Ala fija": "✈ Ala fissa",
- "✚ Multirrotor": "✚ Multirotore"
+ "✚ Multirrotor": "✚ Multirotore",
+ "🔍 Buscar": "🔍 Cerca",
+ "Pueblo, paraje, dirección o coordenadas": "Paese, località, indirizzo o coordinate",
+ "Buscar en el mapa": "Cerca sulla mappa",
+ "Buscar": "Cerca",
+ "Buscando…": "Ricerca…",
+ "No se pudo buscar: ¿hay internet?": "Ricerca non riuscita: c'è internet?",
+ "No encuentro «%1$s»": "Nessun risultato per «%1$s»",
+ "Resultados para «%1$s»": "Risultati per «%1$s»",
+ " · datos © OpenStreetMap": " · dati © OpenStreetMap",
+ "Nombres de pueblos: SÍ · ocultar": "Nomi dei paesi: SÌ · nascondi",
+ "Nombres de pueblos: NO · mostrar": "Nomi dei paesi: NO · mostra",
+ " · Nombres © Esri, HERE, Garmin": " · Nomi © Esri, HERE, Garmin"
 }

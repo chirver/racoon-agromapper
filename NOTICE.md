@@ -30,6 +30,13 @@ third-party software, each under its own licence.
 | Kotlin standard library | JetBrains | Apache-2.0 | both apps, at build time |
 | Lens profiles for goggles mode (`app/src/main/res/raw/hmd_models`, Parrot Cockpit Glasses 2 and other headsets) and the lens-correction method/shaders adapted in `GogglesView.kt` | Parrot Drones SAS | BSD-3-Clause | from the GroundSDK 1.8.0 demo app (`groundsdkdemo/src/main/res/raw/gsdkdemo_hmd_models`) and `groundsdk/hmd` |
 
+## Online map services (all apps)
+
+| Service | Used for | Terms |
+|---|---|---|
+| Esri World Boundaries and Places | place names over the orthophoto (can be hidden) | © Esri, HERE, Garmin, OpenStreetMap contributors; Esri terms of use |
+| Nominatim (OpenStreetMap Foundation) | the 🔍 search box in the planner, one request per search | data © OpenStreetMap contributors (ODbL); [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/) |
+
 ## Where the binaries come from (honest version)
 
 - Parrot used to publish ARSDK3 and GroundSDK binaries on JCenter, which no longer exists, and their native code is

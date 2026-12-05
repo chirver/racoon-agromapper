@@ -34,13 +34,16 @@ import kotlin.math.tan
 enum class TileLayer(val dir: String, val ext: String, val attribution: String) {
     PNOA("tiles-pnoa", "jpg", tr("Ortofoto PNOA © IGN (CC BY 4.0)")),
     ESRI("tiles", "jpg", tr("Imágenes © Esri, Maxar, Earthstar Geographics")),
-    SIGPAC("tiles-sigpac", "png", tr("Recintos SIGPAC © FEGA (CC BY 4.0)"));
+    SIGPAC("tiles-sigpac", "png", tr("Recintos SIGPAC © FEGA (CC BY 4.0)")),
+    /** Nombres de pueblos, carreteras y límites, transparente, para ponerlo encima de la ortofoto. */
+    LABELS("tiles-labels", "png", "Esri");
 
     fun url(z: Int, x: Int, y: Int): String = when (this) {
         PNOA -> "https://www.ign.es/wmts/pnoa-ma?request=GetTile&service=WMTS&version=1.0.0&layer=OI.OrthoimageCoverage" +
             "&style=default&tilematrixset=GoogleMapsCompatible&tilematrix=$z&tilerow=$y&tilecol=$x&format=image/jpeg"
         ESRI -> "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x"
         SIGPAC -> Sigpac.wmsTileUrl(z, x, y)
+        LABELS -> "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/$z/$y/$x"
     }
 }
 
@@ -96,6 +99,9 @@ class MapView(ctx: Context) : View(ctx) {
     /** Capa base (ortofoto) y capa de recintos SIGPAC encima. */
     var base: TileLayer = TileLayer.PNOA; set(v) { field = v; failed.clear(); invalidate() }
     var showSigpac = false; set(v) { field = v; invalidate() }
+    /** Nombres de pueblos encima de la ortofoto. */
+    var showLabels = true; set(v) { field = v; invalidate() }
+    private val labelZoomShift = if (ctx.resources.displayMetrics.density >= 2f) 1 else 0
     /** Recinto resaltado (p. ej. el SIGPAC recién consultado). */
     var highlight: List<LatLon> = emptyList(); set(v) { field = v; invalidate() }
     /** Puntos calientes detectados por la térmica (búsqueda y rescate). */
@@ -134,6 +140,7 @@ class MapView(ctx: Context) : View(ctx) {
         /** La capa SIGPAC solo se pide de cerca (hay muchísimos recintos). */
         const val SIGPAC_MIN_Z = 14
         const val SIGPAC_MAX_Z = 18
+        const val LABELS_MAX_Z = 19
 
         fun tileFile(filesDir: File, l: TileLayer, z: Int, x: Int, y: Int) = File(filesDir, "${l.dir}/$z/$x/$y.${l.ext}")
 
@@ -364,8 +371,15 @@ class MapView(ctx: Context) : View(ctx) {
         }
 
         // Recintos SIGPAC encima de la ortofoto (solo de cerca)
-        if (showSigpac && zoom >= SIGPAC_MIN_Z) {
-            val sz = min(SIGPAC_MAX_Z, floor(zoom).toInt())
+        if (showSigpac && zoom >= SIGPAC_MIN_Z) drawOverlay(canvas, TileLayer.SIGPAC, min(SIGPAC_MAX_Z, floor(zoom).toInt()))
+        // Nombres: en pantallas densas se pide un nivel menos y se pinta al doble para que se lean.
+        if (showLabels) drawOverlay(canvas, TileLayer.LABELS, max(1, min(LABELS_MAX_Z, floor(zoom).toInt() - labelZoomShift)))
+        drawLayers(canvas)
+    }
+
+    /** Capa transparente (recintos, nombres) pedida al nivel [sz] y escalada al zoom actual. */
+    private fun drawOverlay(canvas: Canvas, layer: TileLayer, sz: Int) {
+        run {
             val sc = 2.0.pow(zoom - sz); val sts = TILE * sc
             val scx = lonToX(centerLon, sz.toDouble()) * sc; val scy = latToY(centerLat, sz.toDouble()) * sc
             val sl = scx - width / 2.0; val st = scy - height / 2.0
@@ -373,11 +387,15 @@ class MapView(ctx: Context) : View(ctx) {
             for (ty in max(0, floor(st / sts).toInt())..min(sn - 1, floor((st + height) / sts).toInt()))
                 for (tx in floor(sl / sts).toInt()..floor((sl + width) / sts).toInt()) {
                     val wx = ((tx % sn) + sn) % sn
-                    val b = getTile(sz, wx, ty, TileLayer.SIGPAC) ?: continue
+                    val b = getTile(sz, wx, ty, layer) ?: continue
                     canvas.drawBitmap(b, null, RectF((tx * sts - sl).toFloat(), (ty * sts - st).toFloat(),
                         ((tx + 1) * sts - sl).toFloat(), ((ty + 1) * sts - st).toFloat()), tilePaint)
                 }
         }
+    }
+
+    /** Zona, pasadas, casa, dron… encima de las teselas. */
+    private fun drawLayers(canvas: Canvas) {
         if (highlight.size >= 3) {
             val hp = Path()
             highlight.forEachIndexed { i, p -> val s = toScreen(p); if (i == 0) hp.moveTo(s[0], s[1]) else hp.lineTo(s[0], s[1]) }
@@ -480,7 +498,7 @@ class MapView(ctx: Context) : View(ctx) {
             canvas.drawText("D", s[0], s[1] + 9f, textPaint.apply { textSize = 24f })
         }
         canvas.drawText(base.attribution + (if (base == TileLayer.PNOA) tr(" · Esri fuera de España") else "") +
-            (if (showSigpac) tr(" · SIGPAC © FEGA") else ""), 12f, height - 12f, attrPaint)
+            (if (showSigpac) tr(" · SIGPAC © FEGA") else "") + (if (showLabels) tr(" · Nombres © Esri, HERE, Garmin") else ""), 12f, height - 12f, attrPaint)
     }
 
     fun release() { pool.shutdownNow() }

@@ -1031,5 +1031,17 @@
  "Sequoia (multiespectral)": "Sequoia (multispektral)",
  "⛔ Plan de multirrotor": "⛔ Multikopter-Plan",
  "✈ Ala fija": "✈ Starrflügler",
- "✚ Multirrotor": "✚ Multikopter"
+ "✚ Multirrotor": "✚ Multikopter",
+ "🔍 Buscar": "🔍 Suchen",
+ "Pueblo, paraje, dirección o coordenadas": "Ort, Flurname, Adresse oder Koordinaten",
+ "Buscar en el mapa": "Auf der Karte suchen",
+ "Buscar": "Suchen",
+ "Buscando…": "Suche…",
+ "No se pudo buscar: ¿hay internet?": "Suche fehlgeschlagen: Internet vorhanden?",
+ "No encuentro «%1$s»": "Nichts gefunden für «%1$s»",
+ "Resultados para «%1$s»": "Ergebnisse für «%1$s»",
+ " · datos © OpenStreetMap": " · Daten © OpenStreetMap",
+ "Nombres de pueblos: SÍ · ocultar": "Ortsnamen: AN · ausblenden",
+ "Nombres de pueblos: NO · mostrar": "Ortsnamen: AUS · anzeigen",
+ " · Nombres © Esri, HERE, Garmin": " · Namen © Esri, HERE, Garmin"
 }
