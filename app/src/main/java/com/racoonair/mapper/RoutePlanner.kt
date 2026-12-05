@@ -138,6 +138,7 @@ class RoutePlan(
         if (f != null && FixedWing.VTOL) {
             val w = WplWriter()
             VtolMission.takeoff(w, home)
+            w.item(FlightPlan.CMD_CHANGE_SPEED, p1 = 0.0, p2 = FixedWing.CRUISE, p3 = -1.0)
             for (p in points) w.item(FlightPlan.CMD_WAYPOINT, lat = p.lat, lon = p.lon, alt = alt)
             VtolMission.landing(w, f.landing ?: home)
             return w.toString()
@@ -151,6 +152,7 @@ class RoutePlan(
                 val e = GridPlanner.destination(p0, h + 180.0, FixedWing.RUN_IN)
                 item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = h, lat = e.lat, lon = e.lon, alt = alt)
             }
+            if (!FixedWing.isDiscoProfile) item(FlightPlan.CMD_CHANGE_SPEED, p1 = 0.0, p2 = FixedWing.CRUISE, p3 = -1.0)
             for ((k, p) in points.withIndex()) {
                 val next = points.getOrNull(k + 1)
                 val yaw = if (next != null) GridPlanner.bearing(p, next) else GridPlanner.bearing(points.getOrElse(k - 1) { home }, p)

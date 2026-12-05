@@ -96,15 +96,22 @@ data class FixedWing(
      * HEQ Swan K1 (tailsitter VTOL sin superficies de control: gira con empuje diferencial, abre mucho los giros).
      */
     data class Profile(val id: String, val cruise: Double, val turnRadius: Double, val runIn: Double,
-                       val minAlt: Double, val usableMin: Double, val vtol: Boolean, val vtolAlt: Double = 30.0)
+                       val minAlt: Double, val usableMin: Double, val vtol: Boolean, val vtolAlt: Double = 30.0,
+                       /** Velocidad más baja que se le manda en misión (por encima de la de pérdida, con margen). */
+                       val minSpeed: Double = cruise) {
+        /** El mismo avión volando a [v]: el radio de giro va con el cuadrado de la velocidad (mismo alabeo). */
+        fun atSpeed(v: Double) = if (v >= cruise) this else copy(cruise = v, turnRadius = maxOf(15.0, turnRadius * (v / cruise) * (v / cruise)))
+    }
 
     companion object {
         val DISCO = Profile("DISCO", 12.5, 40.0, 60.0, 50.0, 31.0, false)
-        val PLANE = Profile("PLANE", 15.0, 50.0, 70.0, 50.0, 25.0, false)
+        val PLANE = Profile("PLANE", 15.0, 50.0, 70.0, 50.0, 25.0, false, minSpeed = 12.0)
         /** Swan K1: 10–25 m/s, ~60 min en avión y ~15 min en vuelo estacionario (fabricante). */
-        val SWAN = Profile("SWAN", 17.0, 60.0, 90.0, 50.0, 40.0, true)
+        val SWAN = Profile("SWAN", 17.0, 60.0, 90.0, 50.0, 40.0, true, minSpeed = 13.0)
         /** El que usa el planificador ahora (lo fija la pantalla del planificador según el modo elegido). */
         @Volatile var profile: Profile = DISCO
+        /** El avión tal como lo configura el piloto; [profile] es el de este plan (puede ir más despacio). */
+        @Volatile var base: Profile = DISCO
         val isDiscoProfile get() = profile.id == "DISCO"
         val VTOL get() = profile.vtol
         val CRUISE get() = profile.cruise           // m/s (Disco: 40–50 km/h)
@@ -204,7 +211,7 @@ class GridResult(
             if (f.approachDist !in 120.0..400.0) b.add(tr("Distancia de aproximación entre 120 y 400 m."))
             // La Disco no puede ir más despacio que su crucero: la Sequoia (1 foto/s como máximo) debe dar abasto.
             if (triggerDistance < FixedWing.CRUISE * params.camera.minIntervalS)
-                b.add(trf("A %1\$s m/s la Sequoia necesita %2\$s m o más entre fotos (ahora %3\$s m): sube la altura o baja el solape frontal.", FixedWing.CRUISE, "%.1f".format(FixedWing.CRUISE * params.camera.minIntervalS), "%.1f".format(triggerDistance)))
+                b.add(seqMsg())
             if (estimatedSeconds > FixedWing.USABLE_MIN * 60) b.add(batteryMsg())
             if (params.altitude > 120.0) b.add(tr("Altura máxima 120 m."))
             if (passes.size > GridPlanner.MAX_PASSES) b.add(trf("%1\$s pasadas (máx. %2\$s).", passes.size, GridPlanner.MAX_PASSES))
@@ -216,6 +223,11 @@ class GridResult(
         if (effectiveSpeed < 2.0) b.add(trf("Velocidad resultante %1\$s m/s: demasiado lenta. Baja el solape frontal o sube la altura.", "%.1f".format(effectiveSpeed)))
         return b
     }
+    private fun seqMsg() = if (FixedWing.isDiscoProfile)
+            trf("A %1\$s m/s la Sequoia necesita %2\$s m o más entre fotos (ahora %3\$s m): sube la altura o baja el solape frontal.", FixedWing.CRUISE, "%.1f".format(FixedWing.CRUISE * params.camera.minIntervalS), "%.1f".format(triggerDistance))
+        else trf("Ni a su velocidad mínima segura (%1\$s m/s) le da tiempo a la cámara: necesita %2\$s m o más entre fotos (ahora %3\$s m). Sube la altura o baja el solape frontal.", fmt1(FixedWing.CRUISE), "%.1f".format(FixedWing.CRUISE * params.camera.minIntervalS), "%.1f".format(triggerDistance))
+    private fun fmt1(v: Double) = if (v == Math.floor(v)) "%.0f".format(v) else "%.1f".format(v)
+
     private fun minAltMsg() = if (FixedWing.isDiscoProfile) trf("La Disco necesita volar a %1\$s m o más.", FixedWing.MIN_ALT.toInt())
         else trf("Altura mínima para el ala fija: %1\$s m.", FixedWing.MIN_ALT.toInt())
     private fun batteryMsg() = if (FixedWing.isDiscoProfile) trf("Vuelo estimado de %1\$s min: no cabe en una batería de Disco. Divide la zona.", "%.0f".format(estimatedSeconds / 60))
@@ -231,7 +243,7 @@ class GridResult(
         if (params.altitude < FixedWing.MIN_ALT) b.add(minAltMsg())
         if (params.altitude < FixedWing.profile.vtolAlt + 10) b.add(trf("Vuela al menos 10 m por encima de la altura de transición (%1\$s m).", FixedWing.profile.vtolAlt.toInt()))
         if (triggerDistance < FixedWing.CRUISE * params.camera.minIntervalS)
-            b.add(trf("A %1\$s m/s la Sequoia necesita %2\$s m o más entre fotos (ahora %3\$s m): sube la altura o baja el solape frontal.", FixedWing.CRUISE, "%.1f".format(FixedWing.CRUISE * params.camera.minIntervalS), "%.1f".format(triggerDistance)))
+            b.add(seqMsg())
         if (estimatedSeconds > FixedWing.USABLE_MIN * 60) b.add(batteryMsg())
         if (params.altitude > 120.0) b.add(tr("Altura máxima 120 m."))
         if (passes.size > GridPlanner.MAX_PASSES) b.add(trf("%1\$s pasadas (máx. %2\$s).", passes.size, GridPlanner.MAX_PASSES))
@@ -296,6 +308,8 @@ class GridResult(
             // ArduPlane no se queda dando vueltas: si la siguiente pasada está más cerca que su diámetro de giro, hace
             // un lazo, da el punto por pasado al cruzar su línea de llegada y se reengancha en la entrada recta
             // (comprobado en SITL). Por eso en ArduPilot es un aviso, no un bloqueo como en la Disco.
+            if (!FixedWing.isDiscoProfile && FixedWing.CRUISE < FixedWing.base.cruise - 0.01)
+                w.add(trf("Pasadas a %1\$s m/s (su crucero es %2\$s) para que la cámara llegue a todas las fotos; así los giros son de ~%3\$s m de radio.", fmt1(FixedWing.CRUISE), fmt1(FixedWing.base.cruise), FixedWing.TURN_RADIUS.toInt()))
             if (!FixedWing.isDiscoProfile) {
                 val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
                 if (tight > 0) w.add(trf("%1\$s giro(s) más cerrados que el diámetro de giro (%2\$s m): los hará con un lazo y se enderezará en la entrada recta de %3\$s m. Si ves que entra torcido en las pasadas, sube «Margen extra» o revisa el radio en «✈ Avión…».", tight, (2 * FixedWing.TURN_RADIUS).toInt(), FixedWing.RUN_IN.toInt()))
@@ -332,6 +346,7 @@ class GridResult(
         val w = WplWriter()
         val alt = params.altitude; val trig = triggerDistance
         VtolMission.takeoff(w, home)
+        w.item(FlightPlan.CMD_CHANGE_SPEED, p1 = 0.0, p2 = FixedWing.CRUISE, p3 = -1.0)
         passes.firstOrNull()?.let { (a0, b0) ->
             val h = GridPlanner.bearing(a0, b0)
             val e = GridPlanner.destination(a0, h + 180.0, FixedWing.RUN_IN)
@@ -371,6 +386,8 @@ class GridResult(
             val e = GridPlanner.destination(a0, h + 180.0, FixedWing.RUN_IN)
             item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = h, lat = e.lat, lon = e.lon, alt = alt)
         }
+        // ArduPilot (no la Disco): velocidad del aire de las pasadas.
+        if (!FixedWing.isDiscoProfile) item(FlightPlan.CMD_CHANGE_SPEED, p1 = 0.0, p2 = FixedWing.CRUISE, p3 = -1.0)
         if (f.droneCamera) {
             item(FlightPlan.CMD_PARROT_PHOTO_SENSORS, p1 = 69905.0)
             item(FlightPlan.CMD_PARROT_PICTURE_MODE, p1 = 1.0, p2 = trig * 100.0)
@@ -630,6 +647,12 @@ object GridPlanner {
         // Sequoia: lado largo de la imagen transversal a la pasada (como el montaje en la Bluegrass).
         val lineSpacing = fw * (1 - p.sideOverlap)
         val trigger = fh * (1 - p.frontOverlap)
+        // Ala fija ArduPilot: si a su crucero la cámara no llega a disparar a esa distancia, las pasadas se vuelan
+        // más despacio (hasta su mínima segura); de paso los giros salen más cerrados. La Disco va a su velocidad fija.
+        val b = FixedWing.base
+        FixedWing.profile = if (p.fixedWing != null && b.id != "DISCO")
+            b.atSpeed(maxOf(b.minSpeed, minOf(b.cruise, Math.floor(trigger / (p.camera.minIntervalS * 1.05) * 2) / 2)))
+        else b
         val maxSpeed = trigger / (p.camera.minIntervalS * 1.1)
         val speed = min(p.speed, maxSpeed)
 
@@ -669,6 +692,7 @@ object GridPlanner {
         }
         require(passes.isNotEmpty()) { tr("No salen pasadas: zona demasiado pequeña") }
         if (p.fixedWing != null) return planFixedWing(poly, home, p, angle, lineSpacing, trigger, passes, concave)
+        FixedWing.profile = FixedWing.base
         // Empezar por el extremo más cercano a la casa.
         val first = passes.first(); val last = passes.last()
         val dFirst = min(distance(home, first.first), distance(home, first.second))

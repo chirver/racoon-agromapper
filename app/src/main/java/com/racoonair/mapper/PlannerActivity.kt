@@ -717,7 +717,7 @@ class PlannerActivity : Activity(), MapView.Listener {
 
     /** Características del avión elegido, con lo que haya cambiado el piloto en «✈ Avión…». */
     private fun applyProfile() {
-        if (!Flavor.ARDUPILOT) { FixedWing.profile = FixedWing.DISCO; return }
+        if (!Flavor.ARDUPILOT) { FixedWing.profile = FixedWing.DISCO; FixedWing.base = FixedWing.DISCO; return }
         val base = if (isVtol) FixedWing.SWAN else FixedWing.PLANE
         val k = "fw_${base.id}_"
         FixedWing.profile = base.copy(
@@ -725,7 +725,17 @@ class PlannerActivity : Activity(), MapView.Listener {
             turnRadius = prefs.getFloat(k + "radius", base.turnRadius.toFloat()).toDouble(),
             runIn = maxOf(prefs.getFloat(k + "radius", base.turnRadius.toFloat()).toDouble() + 10.0, base.runIn),
             usableMin = prefs.getFloat(k + "minutes", base.usableMin.toFloat()).toDouble(),
-            vtolAlt = prefs.getFloat(k + "vtolalt", base.vtolAlt.toFloat()).toDouble())
+            vtolAlt = prefs.getFloat(k + "vtolalt", base.vtolAlt.toFloat()).toDouble(),
+            minSpeed = minSpeedFor(base))
+        FixedWing.base = FixedWing.profile
+    }
+
+    /** Mínima segura: la de pérdida que tenga configurada el avión conectado (AIRSPEED_MIN) + 2 m/s, o la elegida / de fábrica. */
+    private fun minSpeedFor(base: FixedWing.Profile): Double {
+        val l = Session.link
+        val m = l?.param("AIRSPEED_MIN") ?: l?.param("ARSPD_FBW_MIN")
+        val user = prefs.getFloat("fw_${base.id}_minspeed", base.minSpeed.toFloat()).toDouble()
+        return if (m != null && m in 5.0..30.0) maxOf(user, m + 2.0) else user
     }
 
     private fun planeDialog() {
@@ -738,6 +748,8 @@ class PlannerActivity : Activity(), MapView.Listener {
         val (v2, e2) = field(tr("Radio de giro (m)"), fmt(pr.turnRadius), tr("con margen: los giros entre pasadas serán de 2× este radio"))
         val (v3, e3) = field(tr("Autonomía útil (min)"), fmt(pr.usableMin), tr("dejando reserva para volver y aterrizar"))
         box.addView(v1); box.addView(v2); box.addView(v3)
+        val (v5, e5) = field(tr("Velocidad mínima en misión (m/s)"), fmt(pr.minSpeed), tr("si la cámara no llega a las fotos, las pasadas se vuelan más despacio, nunca por debajo de esta"))
+        box.addView(v5)
         var e4: EditText? = null
         if (isVtol) { val (v4, ee) = field(tr("Altura de transición (m)"), fmt(pr.vtolAlt), tr("despega y aterriza en vertical hasta aquí")); box.addView(v4); e4 = ee }
         // Con el avión conectado: radio a partir de su crucero y su alabeo máximo (r = v² / (g·tan φ)), con un 30 % de margen.
@@ -758,7 +770,7 @@ class PlannerActivity : Activity(), MapView.Listener {
         val dlg = AlertDialog.Builder(this).setTitle(if (isVtol) tr("VTOL · HEQ Swan K1") else tr("Ala fija ArduPilot")).setView(box)
             .setNegativeButton(tr("Cancelar"), null)
             .setNeutralButton(tr("Valores de fábrica")) { _, _ ->
-                prefs.edit().remove(k + "cruise").remove(k + "radius").remove(k + "minutes").remove(k + "vtolalt").apply()
+                prefs.edit().remove(k + "cruise").remove(k + "radius").remove(k + "minutes").remove(k + "vtolalt").remove(k + "minspeed").apply()
                 applyProfile(); recompute()
             }
             .setPositiveButton(tr("Aplicar")) { _, _ ->
@@ -767,6 +779,7 @@ class PlannerActivity : Activity(), MapView.Listener {
                 num(e2)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "radius", it.coerceIn(25.0, 250.0).toFloat()) }
                 num(e3)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "minutes", it.coerceIn(5.0, 120.0).toFloat()) }
                 e4?.let { num(it) }?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "vtolalt", it.coerceIn(15.0, 60.0).toFloat()) }
+                num(e5)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "minspeed", it.coerceIn(8.0, 25.0).toFloat()) }
                 ed.apply(); applyProfile(); recompute()
             }.create()
         dlg.show()
@@ -976,7 +989,7 @@ class PlannerActivity : Activity(), MapView.Listener {
         try {
             val s3 = Session.spec3D
             val r: PlanResult = when {
-                s3.type.isRoute -> RoutePlan(home, p, zone.toList())
+                s3.type.isRoute -> { FixedWing.profile = FixedWing.base; RoutePlan(home, p, zone.toList()) }
                 s3.type.is3D && supports3D -> Planner3D.plan(zone, home, p, s3)
                 else -> GridPlanner.plan(zone, home, p)
             }

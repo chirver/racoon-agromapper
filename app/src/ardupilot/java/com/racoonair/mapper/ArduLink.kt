@@ -395,7 +395,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         // Igual que Mission Planner: los grupos clásicos de ArduPilot (SRx_*). 4 Hz posición, 2 Hz el resto.
         for ((id, hz) in listOf(1 to 2, 2 to 2, 3 to 2, 6 to 4, 10 to 4, 11 to 2, 12 to 2))
             send("REQUEST_DATA_STREAM", mapOf("target_system" to tSys, "target_component" to tComp, "req_stream_id" to id, "req_message_rate" to hz, "start_stop" to 1))
-        for (p in listOf("TKOFF_THR_MINACC", "TKOFF_THR_DELAY", "RTL_ALT", "RTL_ALTITUDE", "WPNAV_SPEED", "FS_GCS_ENABLE", "FS_LONG_ACTN", "BATT_LOW_VOLT", "AIRSPEED_CRUISE", "TRIM_ARSPD_CM", "RTL_AUTOLAND", "ROLL_LIMIT_DEG", "LIM_ROLL_CD", "Q_ENABLE", "Q_RTL_MODE", "Q_ASSIST_SPEED"))
+        for (p in listOf("TKOFF_THR_MINACC", "TKOFF_THR_DELAY", "RTL_ALT", "RTL_ALTITUDE", "WPNAV_SPEED", "FS_GCS_ENABLE", "FS_LONG_ACTN", "BATT_LOW_VOLT", "AIRSPEED_CRUISE", "TRIM_ARSPD_CM", "RTL_AUTOLAND", "ROLL_LIMIT_DEG", "LIM_ROLL_CD", "Q_ENABLE", "Q_RTL_MODE", "Q_ASSIST_SPEED", "AIRSPEED_MIN", "ARSPD_FBW_MIN"))
             send("PARAM_REQUEST_READ", mapOf("target_system" to tSys, "target_component" to tComp, "param_id" to p, "param_index" to -1))
         // HOME_POSITION (242) bajo petición.
         command(512, 242.0)

@@ -104,6 +104,7 @@ object ArduMission {
                 NAV_VTOL_LAND, NAV_LAND -> { if (landSeq < 0) landSeq = out.size
                     add(loc(F_REL_INT, NAV_VTOL_LAND, 0.0, 0.0, 0.0, 0.0, it.lat, it.lon, 0.0), it.index) }
                 NAV_RTL -> add(loc(F_REL_INT, NAV_RTL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), it.index)
+                DO_CHANGE_SPEED -> if (it.p2 > 0) add(nonLoc(DO_CHANGE_SPEED, 0.0, it.p2, -1.0), it.index)
                 FlightPlan.CMD_IMAGE_START -> {
                     val d = if (it.p1 in 0.5..500.0) it.p1 else (plan.sequoiaTriggerMeters ?: 0.0)
                     if (d > 0) add(nonLoc(DO_SET_CAM_TRIGG_DIST, d, 0.0, 1.0), it.index)
@@ -171,7 +172,8 @@ object ArduMission {
                     add(loc(F_REL_INT, NAV_WAYPOINT, 0.0, if (isPlane) PLANE_ACCEPT else 0.0, 0.0, 0.0, it.lat, it.lon, it.alt), it.index)
                 NAV_LAND -> add(loc(F_REL_INT, NAV_LAND, 0.0, 0.0, 0.0, 0.0, it.lat, it.lon, if (isPlane) it.alt else 0.0), it.index)
                 NAV_RTL -> add(loc(F_REL_INT, NAV_RTL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), it.index)
-                DO_CHANGE_SPEED -> if (!isPlane && it.p2 > 0) add(nonLoc(DO_CHANGE_SPEED, 1.0, it.p2, -1.0), it.index)
+                // Multirrotor: velocidad sobre el suelo (1). Avión: velocidad del aire (0) de las pasadas.
+                DO_CHANGE_SPEED -> if (it.p2 > 0) add(nonLoc(DO_CHANGE_SPEED, if (isPlane) 0.0 else 1.0, it.p2, -1.0), it.index)
                 FlightPlan.CMD_IMAGE_START -> {
                     // Planes Sequoia: p1 = distancia de disparo (m). ArduPilot dispara la cámara por distancia.
                     val d = if (it.p1 in 0.5..500.0) it.p1 else (plan.sequoiaTriggerMeters ?: 0.0)
