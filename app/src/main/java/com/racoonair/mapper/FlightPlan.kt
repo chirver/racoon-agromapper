@@ -20,8 +20,10 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
     val waypoints get() = items.filter { it.command == CMD_WAYPOINT }
 
     /** Punto de aterrizaje (último cmd 21), si existe. */
-    val landPoint: Item? get() = items.lastOrNull { it.command == CMD_LAND }
-    val takeoffPoint: Item? get() = items.firstOrNull { it.command == CMD_TAKEOFF }
+    val landPoint: Item? get() = items.lastOrNull { it.command == CMD_LAND || it.command == CMD_VTOL_LAND }
+    val takeoffPoint: Item? get() = items.firstOrNull { it.command == CMD_TAKEOFF || it.command == CMD_VTOL_TAKEOFF }
+    /** Plan de VTOL de ArduPilot (despegue y toma verticales, vuelo en avión): HEQ Swan K1 y similares. */
+    val isVtol get() = items.any { it.command == CMD_VTOL_TAKEOFF || it.command == CMD_VTOL_LAND }
 
     /** Casa con coordenadas reales (aterrizaje o despegue); null si el plan aterriza "donde esté" (0,0). */
     val homePoint: Item? get() = listOfNotNull(landPoint, takeoffPoint).firstOrNull { !(it.lat == 0.0 && it.lon == 0.0) }
@@ -79,17 +81,19 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
      * de vuelta justo antes del aterrizaje. Así un plan guardado aterriza donde está el dron HOY.
      */
     fun withHome(lat: Double, lon: Double): FlightPlan {
-        val landIdx = items.indexOfLast { it.command == CMD_LAND }
+        val landIdx = items.indexOfLast { it.command == CMD_LAND || it.command == CMD_VTOL_LAND }
         val returnIdx = if (landIdx > 0) (landIdx - 1 downTo 0).firstOrNull { items[it].command == CMD_WAYPOINT } ?: -1 else -1
         val oldLand = landPoint
         // Misiones 3D: el primer waypoint tras el despegue es la subida vertical sobre la casa; se mueve con ella.
-        val toIdx = items.indexOfFirst { it.command == CMD_TAKEOFF }
+        val toIdx = items.indexOfFirst { it.command == CMD_TAKEOFF || it.command == CMD_VTOL_TAKEOFF }
         val climbIdx = if (toIdx >= 0) (toIdx + 1 until items.size).firstOrNull { items[it].command == CMD_WAYPOINT } ?: -1 else -1
         val moved = items.mapIndexed { i, it ->
             val isReturnWp = i == returnIdx && oldLand != null &&
                 haversine(it.lat, it.lon, oldLand.lat, oldLand.lon) < 3.0
             val isClimbWp = i == climbIdx && haversine(it.lat, it.lon, items[toIdx].lat, items[toIdx].lon) < 3.0
-            if (it.command == CMD_TAKEOFF || it.command == CMD_LAND || isReturnWp || isClimbWp) it.copy(lat = lat, lon = lon) else it
+            // VTOL: la espiral de bajada (31) sobre la toma se mueve con ella.
+            val isDescent = it.command == CMD_LOITER_TO_ALT && oldLand != null && haversine(it.lat, it.lon, oldLand.lat, oldLand.lon) < 3.0
+            if (it.command in setOf(CMD_TAKEOFF, CMD_LAND, CMD_VTOL_TAKEOFF, CMD_VTOL_LAND) || isReturnWp || isClimbWp || isDescent) it.copy(lat = lat, lon = lon) else it
         }
         val sb = StringBuilder("QGC WPL 120\n")
         for ((i, it) in moved.withIndex()) {
@@ -98,7 +102,7 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
         }
         return parse(sb.toString())
     }
-    val hasTakeoff get() = items.any { it.command == CMD_TAKEOFF }
+    val hasTakeoff get() = items.any { it.command == CMD_TAKEOFF || it.command == CMD_VTOL_TAKEOFF }
 
     /**
      * Plan de MULTIRROTOR (el que genera este planificador): esperas en el sitio (112) o despegue y aterrizaje
@@ -119,6 +123,7 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
 
     val looksMultirotor: Boolean get() {
         if (items.any { it.command == CMD_DELAY }) return true
+        if (isVtol) return false
         val t = takeoffPoint; val l = landPoint
         return t != null && l != null && !(t.lat == 0.0 && t.lon == 0.0) && !(l.lat == 0.0 && l.lon == 0.0) &&
             haversine(t.lat, t.lon, l.lat, l.lon) < 30.0
@@ -136,7 +141,7 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
     }
 
     val maxAltitude: Double get() = waypoints.maxOfOrNull { it.alt } ?: 0.0
-    val hasLand get() = items.any { it.command == CMD_LAND }
+    val hasLand get() = items.any { it.command == CMD_LAND || it.command == CMD_VTOL_LAND }
     val captureStarts get() = items.count { it.command == CMD_IMAGE_START }
     val captureStops get() = items.count { it.command == CMD_IMAGE_STOP }
     val maxAlt get() = items.filter { it.command in POSITIONAL }.maxOfOrNull { it.alt } ?: 0.0
@@ -197,6 +202,9 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
         const val CMD_WAYPOINT = 16
         const val CMD_LAND = 21
         const val CMD_TAKEOFF = 22
+        const val CMD_LOITER_TO_ALT = 31
+        const val CMD_VTOL_TAKEOFF = 84
+        const val CMD_VTOL_LAND = 85
         const val CMD_DELAY = 112
         const val CMD_CHANGE_SPEED = 178
         const val CMD_IMAGE_START = 2000
@@ -206,7 +214,7 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
         const val CMD_PARROT_VIEW_MODE = 50000
         const val CMD_PARROT_PICTURE_MODE = 50001
         const val CMD_PARROT_PHOTO_SENSORS = 50002
-        private val POSITIONAL = setOf(CMD_WAYPOINT, CMD_TAKEOFF, CMD_LAND)
+        private val POSITIONAL = setOf(CMD_WAYPOINT, CMD_TAKEOFF, CMD_LAND, CMD_VTOL_TAKEOFF, CMD_VTOL_LAND, CMD_LOITER_TO_ALT)
 
         /** Lanza IllegalArgumentException con el motivo si el fichero no es válido. */
         fun parse(raw: String): FlightPlan {

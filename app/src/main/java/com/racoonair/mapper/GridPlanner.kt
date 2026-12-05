@@ -91,15 +91,30 @@ data class FixedWing(
     /** El piloto ha confirmado el desnivel (obligatorio si la toma está lejos del lanzamiento). */
     val elevSet: Boolean = false
 ) {
+    /**
+     * Características del avión. La Disco tiene las suyas fijas; en la app ArduPilot hay un ala genérica y el
+     * HEQ Swan K1 (tailsitter VTOL sin superficies de control: gira con empuje diferencial, abre mucho los giros).
+     */
+    data class Profile(val id: String, val cruise: Double, val turnRadius: Double, val runIn: Double,
+                       val minAlt: Double, val usableMin: Double, val vtol: Boolean, val vtolAlt: Double = 30.0)
+
     companion object {
-        const val CRUISE = 12.5          // m/s (40–50 km/h)
-        const val TURN_RADIUS = 40.0     // m: radio de giro prudente para la Disco
-        const val RUN_IN = 60.0          // m: entrada recta antes y después de cada pasada
+        val DISCO = Profile("DISCO", 12.5, 40.0, 60.0, 50.0, 31.0, false)
+        val PLANE = Profile("PLANE", 15.0, 50.0, 70.0, 50.0, 25.0, false)
+        /** Swan K1: 10–25 m/s, ~60 min en avión y ~15 min en vuelo estacionario (fabricante). */
+        val SWAN = Profile("SWAN", 17.0, 80.0, 90.0, 50.0, 40.0, true)
+        /** El que usa el planificador ahora (lo fija la pantalla del planificador según el modo elegido). */
+        @Volatile var profile: Profile = DISCO
+        val isDiscoProfile get() = profile.id == "DISCO"
+        val VTOL get() = profile.vtol
+        val CRUISE get() = profile.cruise           // m/s (Disco: 40–50 km/h)
+        val TURN_RADIUS get() = profile.turnRadius  // m: radio de giro prudente
+        val RUN_IN get() = profile.runIn            // m: entrada recta antes y después de cada pasada
         const val ALIGN_EXTRA = 150.0    // m: punto de alineación por detrás de la aproximación
         const val APPROACH_RADIUS = 35.0 // m: el mismo que usaba Pix4D
-        const val MIN_ALT = 50.0
+        val MIN_ALT get() = profile.minAlt
         const val CONE_HALF_DEG = 15.0   // cono de 30° del manual
-        const val USABLE_MIN = 31.0      // 45 min nominales, hasta el ~30 % de batería
+        val USABLE_MIN get() = profile.usableMin   // Disco: 45 min nominales, hasta el ~30 % de batería
         const val MAX_LAND_FROM_LAUNCH = 500.0
         const val ELEV_CHECK_DIST = 150.0
         const val MAX_GLIDE = 0.16       // pendiente máx. de la final (≈9°)
@@ -152,6 +167,11 @@ class GridResult(
     /** Longitud del tramo final: última pasada → alineación → aproximación → toma. */
     val landingLength: Double get() {
         val f = fw ?: return 0.0
+        if (FixedWing.VTOL) {
+            // Hasta la toma, espiral de bajada (≈2 vueltas) y descenso vertical.
+            val ldv = f.landing ?: home
+            return GridPlanner.distance(passes.lastOrNull()?.second ?: home, ldv) + 4 * Math.PI * FixedWing.TURN_RADIUS
+        }
         val al = f.alignPoint ?: return 0.0; val ap = f.approachPoint!!; val ld = f.landing!!
         val last = passes.lastOrNull()?.second ?: home
         val start = if (f.needsPreAlign(last)) f.preAlignPoint!! else al
@@ -165,6 +185,7 @@ class GridResult(
     override fun blockers(): List<String> {
         val b = ArrayList<String>()
         fw?.let { f ->
+            if (FixedWing.VTOL) return vtolBlockers(f)
             if (f.landing == null) b.add(tr("Falta el aterrizaje: pulsa «🛬 Aterrizaje», toca el punto de toma y luego de dónde llega el avión."))
             else {
                 if (!f.headingSet) b.add(tr("Falta la dirección de la final: toca de dónde llega el avión o pulsa «🌬 Según viento»."))
@@ -176,15 +197,16 @@ class GridResult(
                 if (f.approachAltRel < 15.0) b.add(trf("Con ese desnivel la aproximación queda a %1\$s m sobre el lanzamiento: súbela.", "%.0f".format(f.approachAltRel)))
             }
             val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
-            if (tight > 0) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: la Disco podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura o baja el solape lateral.", tight, (2 * FixedWing.TURN_RADIUS).toInt())+
+            if (tight > 0 && FixedWing.isDiscoProfile) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: la Disco podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura o baja el solape lateral.", tight, (2 * FixedWing.TURN_RADIUS).toInt())+
                 (if (passes.size < 4) tr(" (con tan pocas pasadas no hay orden posible: amplía la zona)") else ""))
-            if (params.altitude < FixedWing.MIN_ALT) b.add(trf("La Disco necesita volar a %1\$s m o más.", FixedWing.MIN_ALT.toInt()))
+            else if (tight > 0) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura, baja el solape lateral o revisa el radio de giro en «✈ Avión…».", tight, (2 * FixedWing.TURN_RADIUS).toInt()))
+            if (params.altitude < FixedWing.MIN_ALT) b.add(minAltMsg())
             if (f.approachAlt !in 15.0..60.0) b.add(tr("Altura de aproximación entre 15 y 60 m."))
             if (f.approachDist !in 120.0..400.0) b.add(tr("Distancia de aproximación entre 120 y 400 m."))
             // La Disco no puede ir más despacio que su crucero: la Sequoia (1 foto/s como máximo) debe dar abasto.
             if (triggerDistance < FixedWing.CRUISE * params.camera.minIntervalS)
                 b.add(trf("A %1\$s m/s la Sequoia necesita %2\$s m o más entre fotos (ahora %3\$s m): sube la altura o baja el solape frontal.", FixedWing.CRUISE, "%.1f".format(FixedWing.CRUISE * params.camera.minIntervalS), "%.1f".format(triggerDistance)))
-            if (estimatedSeconds > FixedWing.USABLE_MIN * 60) b.add(trf("Vuelo estimado de %1\$s min: no cabe en una batería de Disco. Divide la zona.", "%.0f".format(estimatedSeconds / 60)))
+            if (estimatedSeconds > FixedWing.USABLE_MIN * 60) b.add(batteryMsg())
             if (params.altitude > 120.0) b.add(tr("Altura máxima 120 m."))
             if (passes.size > GridPlanner.MAX_PASSES) b.add(trf("%1\$s pasadas (máx. %2\$s).", passes.size, GridPlanner.MAX_PASSES))
             return b
@@ -195,12 +217,37 @@ class GridResult(
         if (effectiveSpeed < 2.0) b.add(trf("Velocidad resultante %1\$s m/s: demasiado lenta. Baja el solape frontal o sube la altura.", "%.1f".format(effectiveSpeed)))
         return b
     }
+    private fun minAltMsg() = if (FixedWing.isDiscoProfile) trf("La Disco necesita volar a %1\$s m o más.", FixedWing.MIN_ALT.toInt())
+        else trf("Altura mínima para el ala fija: %1\$s m.", FixedWing.MIN_ALT.toInt())
+    private fun batteryMsg() = if (FixedWing.isDiscoProfile) trf("Vuelo estimado de %1\$s min: no cabe en una batería de Disco. Divide la zona.", "%.0f".format(estimatedSeconds / 60))
+        else trf("Vuelo estimado de %1\$s min: supera la autonomía configurada (%2\$s min, «✈ Avión…»). Divide la zona.", "%.0f".format(estimatedSeconds / 60), FixedWing.USABLE_MIN.toInt())
+
+    /** VTOL: despega y aterriza en vertical; no hay pista ni final que comprobar. */
+    private fun vtolBlockers(f: FixedWing): List<String> {
+        val b = ArrayList<String>()
+        f.landing?.let { ld ->
+            val dl = GridPlanner.distance(home, ld)
+            if (dl > 1000.0) b.add(trf("El punto de toma está a %1\$s m del despegue (máx. %2\$s m): ¿es de otra parcela? Vuelve a fijarlo.", dl.toInt(), 1000))
+        }
+        val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
+        if (tight > 0) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura, baja el solape lateral o revisa el radio de giro en «✈ Avión…».", tight, (2 * FixedWing.TURN_RADIUS).toInt()))
+        if (params.altitude < FixedWing.MIN_ALT) b.add(minAltMsg())
+        if (params.altitude < FixedWing.profile.vtolAlt + 10) b.add(trf("Vuela al menos 10 m por encima de la altura de transición (%1\$s m).", FixedWing.profile.vtolAlt.toInt()))
+        if (triggerDistance < FixedWing.CRUISE * params.camera.minIntervalS)
+            b.add(trf("A %1\$s m/s la Sequoia necesita %2\$s m o más entre fotos (ahora %3\$s m): sube la altura o baja el solape frontal.", FixedWing.CRUISE, "%.1f".format(FixedWing.CRUISE * params.camera.minIntervalS), "%.1f".format(triggerDistance)))
+        if (estimatedSeconds > FixedWing.USABLE_MIN * 60) b.add(batteryMsg())
+        if (params.altitude > 120.0) b.add(tr("Altura máxima 120 m."))
+        if (passes.size > GridPlanner.MAX_PASSES) b.add(trf("%1\$s pasadas (máx. %2\$s).", passes.size, GridPlanner.MAX_PASSES))
+        return b
+    }
+
     /** Tiempo estimado en segundos: subida, tránsitos a 10 m/s, pasadas, giros y aterrizaje. */
     override val estimatedSeconds: Double
         get() = if (fw != null)
             // Ala fija: todo a crucero; cada giro ≈ media vuelta de radio 40 m; final y toma ≈ 60 s.
             (transitLength + surveyLength + landingLength) / FixedWing.CRUISE +
-                passes.size * Math.PI * FixedWing.TURN_RADIUS / FixedWing.CRUISE + 60.0
+                passes.size * Math.PI * FixedWing.TURN_RADIUS / FixedWing.CRUISE + 60.0 +
+                (if (FixedWing.VTOL) 90.0 else 0.0) // despegue, transiciones y bajada vertical
         else params.altitude / 2.5 + transitLength / GridPlanner.TRANSIT_SPEED +
             surveyLength / effectiveSpeed + passes.size * 2 * 4.0 + params.altitude / 1.5
 
@@ -210,7 +257,9 @@ class GridResult(
         val min = estimatedSeconds / 60.0
         fw?.let { f ->
             return String.format(Locale.ROOT,
-                tr("DISCO (ala fija) · Sequoia %s\nPasadas %d · separación %.1f m · rumbo %.0f°%s\n") +
+                (if (FixedWing.VTOL) tr("VTOL (Swan K1) · Sequoia %s\nPasadas %d · separación %.1f m · rumbo %.0f°%s\n")
+                 else if (!FixedWing.isDiscoProfile) tr("ALA FIJA ArduPilot · Sequoia %s\nPasadas %d · separación %.1f m · rumbo %.0f°%s\n")
+                 else tr("DISCO (ala fija) · Sequoia %s\nPasadas %d · separación %.1f m · rumbo %.0f°%s\n")) +
                     tr("Foto cada %.1f m · ~%d fotos · GSD %.1f cm/px · área %.2f ha\n") +
                     tr("Crucero %.1f m/s · ruta %.0f m · tiempo estimado %.1f min\n%s"),
                 if (f.droneCamera) tr("gobernada por el dron") else tr("por libre (prepárala por WiFi)"),
@@ -218,7 +267,8 @@ class GridResult(
                 if (skip > 1) trf(" · alternas de %1\$s en %2\$s (giro de %3\$s m)", skip, skip, FixedWing.TURN_RADIUS.toInt()) else "",
                 triggerDistance, photos, gsdCm, areaM2 / 10000.0,
                 FixedWing.CRUISE, surveyLength + transitLength + landingLength, min,
-                if (f.landing == null) tr("🛬 Aterrizaje SIN fijar")
+                if (FixedWing.VTOL) (if (f.landing == null) tr("🛬 Despega y aterriza en vertical en la casa") else tr("🛬 Despega en la casa · aterriza en vertical en el punto marcado"))
+                else if (f.landing == null) tr("🛬 Aterrizaje SIN fijar")
                 else String.format(Locale.ROOT, tr("🛬 Final rumbo %.0f° · aproximación a %.0f m y %.0f m de altura"),
                     f.finalHeading, f.approachDist, f.approachAlt))
         }
@@ -241,13 +291,14 @@ class GridResult(
         val w = ArrayList<String>()
         fw?.let { f ->
             if (concave) w.add(tr("Zona cóncava: algunas pasadas cruzan por FUERA del contorno dibujado."))
-            if (estimatedSeconds > 0.85 * FixedWing.USABLE_MIN * 60) w.add(tr("Vuelo justo para una batería de Disco."))
+            if (estimatedSeconds > 0.85 * FixedWing.USABLE_MIN * 60) w.add(if (FixedWing.isDiscoProfile) tr("Vuelo justo para una batería de Disco.") else tr("Vuelo justo para una batería: revisa la autonomía en «✈ Avión…»."))
             f.landing?.let { ld ->
                 val d = GridPlanner.distance(home, ld)
                 if (d > 500) w.add(trf("El punto de toma está a %1\$s m del lanzamiento: ¿lo verás bien?", d.toInt()))
             }
             w.add(trf("Los giros entre pasadas salen hasta ~%1\$s m fuera de la parcela: que no haya obstáculos ni zonas prohibidas alrededor.", (FixedWing.RUN_IN + 2 * FixedWing.TURN_RADIUS).toInt()))
-            w.add(tr("Revisa en la ortofoto que el pasillo de aproximación (cono azul) está libre de árboles, cables y casas."))
+            if (FixedWing.VTOL) w.add(trf("Toma VTOL: baja en espiral hasta %1\$s m sobre el punto de toma y desciende en vertical. Que esté despejado alrededor.", FixedWing.profile.vtolAlt.toInt()))
+            else w.add(tr("Revisa en la ortofoto que el pasillo de aproximación (cono azul) está libre de árboles, cables y casas."))
             return w
         }
         if (params.camera.thermalWidthPx > 0 && (params.frontOverlap < 0.8 || params.sideOverlap < 0.75 || params.speed > 4.0))
@@ -265,9 +316,31 @@ class GridResult(
     val intervalS get() = triggerDistance / effectiveSpeed
 
     override fun toMavlink(): String = when {
+        fw != null && FixedWing.VTOL -> toMavlinkVtol()
         fw != null -> toMavlinkDisco()
         params.camera.platform == Platform.ANAFI -> toMavlinkAnafi()
         else -> toMavlinkSequoia()
+    }
+
+    /** VTOL (Swan K1): despegue vertical, pasadas en avión con los mismos giros que la Disco, toma vertical. */
+    private fun toMavlinkVtol(): String {
+        val f = fw!!
+        val w = WplWriter()
+        val alt = params.altitude; val trig = triggerDistance
+        VtolMission.takeoff(w, home)
+        passes.firstOrNull()?.let { (a0, b0) ->
+            val h = GridPlanner.bearing(a0, b0)
+            val e = GridPlanner.destination(a0, h + 180.0, FixedWing.RUN_IN)
+            w.item(FlightPlan.CMD_WAYPOINT, lat = e.lat, lon = e.lon, alt = alt)
+        }
+        for ((a, b) in passes) {
+            w.item(FlightPlan.CMD_WAYPOINT, lat = a.lat, lon = a.lon, alt = alt)
+            if (f.droneCamera) w.item(FlightPlan.CMD_IMAGE_START, p1 = trig)
+            w.item(FlightPlan.CMD_WAYPOINT, lat = b.lat, lon = b.lon, alt = alt)
+            if (f.droneCamera) w.item(FlightPlan.CMD_IMAGE_STOP)
+        }
+        VtolMission.landing(w, f.landing ?: home)
+        return w.toString()
     }
 
     /**

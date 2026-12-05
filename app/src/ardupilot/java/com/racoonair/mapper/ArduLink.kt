@@ -65,7 +65,11 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
     private val params = HashMap<String, Double>()
     private var lastRadio = 0L
 
-    val isPlane get() = vehicleType == 1 || vehicleType in 19..22   // ala fija o VTOL
+    val isPlane get() = vehicleType == 1 || vehicleType in 19..25   // ala fija o VTOL
+    /** QuadPlane (despegue y toma verticales): Swan K1 = VTOL_TAILSITTER_QUADROTOR (20). */
+    val isVtol get() = vehicleType in 19..25 || (vehicleType == 1 && (params["Q_ENABLE"] ?: 0.0) > 0.0)
+
+    override fun param(name: String): Double? = params[name]
     val isCopter get() = vehicleType in setOf(2, 3, 4, 13, 14, 15)
 
     // ---------------------------------------------------------------- conexión USB
@@ -198,7 +202,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         // Igual que Mission Planner: los grupos clásicos de ArduPilot (SRx_*). 4 Hz posición, 2 Hz el resto.
         for ((id, hz) in listOf(1 to 2, 2 to 2, 3 to 2, 6 to 4, 10 to 4, 11 to 2, 12 to 2))
             send("REQUEST_DATA_STREAM", mapOf("target_system" to tSys, "target_component" to tComp, "req_stream_id" to id, "req_message_rate" to hz, "start_stop" to 1))
-        for (p in listOf("TKOFF_THR_MINACC", "TKOFF_THR_DELAY", "RTL_ALT", "RTL_ALTITUDE", "WPNAV_SPEED", "FS_GCS_ENABLE", "FS_LONG_ACTN", "BATT_LOW_VOLT", "AIRSPEED_CRUISE", "TRIM_ARSPD_CM", "RTL_AUTOLAND"))
+        for (p in listOf("TKOFF_THR_MINACC", "TKOFF_THR_DELAY", "RTL_ALT", "RTL_ALTITUDE", "WPNAV_SPEED", "FS_GCS_ENABLE", "FS_LONG_ACTN", "BATT_LOW_VOLT", "AIRSPEED_CRUISE", "TRIM_ARSPD_CM", "RTL_AUTOLAND", "ROLL_LIMIT_DEG", "LIM_ROLL_CD", "Q_ENABLE", "Q_RTL_MODE", "Q_ASSIST_SPEED"))
             send("PARAM_REQUEST_READ", mapOf("target_system" to tSys, "target_component" to tComp, "param_id" to p, "param_index" to -1))
         // HOME_POSITION (242) bajo petición.
         command(512, 242.0)
@@ -221,11 +225,13 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
             if (newMode != customMode && customMode >= 0) log("Modo: ${modeName(newMode)}")
             if (newArmed != armed && !first) log(if (newArmed) "ARMADO" else "Desarmado")
             customMode = newMode; armed = newArmed
+            // Un QuadPlane que se anuncia como avión (Q_OPTIONS) se reconoce al llegar Q_ENABLE.
+            if (!first) telemetry.droneModel = if (isVtol) 6 else if (isPlane) 5 else 4
             if (first) {
                 isConnected = true; connecting = false
                 telemetry.connected = true; telemetry.droneLinked = true
-                telemetry.droneModel = if (isPlane) 5 else 4
-                telemetry.productName = (if (isPlane) "ArduPlane" else if (isCopter) "ArduCopter" else "ArduPilot (tipo $type)")
+                telemetry.droneModel = if (isVtol) 6 else if (isPlane) 5 else 4
+                telemetry.productName = (if (isVtol) "ArduPlane VTOL" else if (isPlane) "ArduPlane" else if (isCopter) "ArduCopter" else "ArduPilot (tipo $type)")
                 telemetry.connection = "conectado"
                 log("Conectado: ${telemetry.productName} · sysid $tSys · modo ${modeName(newMode)}")
                 requestStreams()
@@ -407,7 +413,23 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
             // En el aire (p. ej. tras una pausa): seguir la misión.
             log("Continuando la misión (AUTO)."); pausedByApp = false; setMode("AUTO"); return
         }
-        if (isPlane) startPlane() else startCopter()
+        if (isVtol) startVtol() else if (isPlane) startPlane() else startCopter()
+    }
+
+    /**
+     * VTOL (QuadPlane, Swan K1): AUTO → armar. La misión empieza por NAV_VTOL_TAKEOFF: sube en vertical hasta
+     * la altura de transición y pasa a avión camino del primer punto.
+     */
+    private fun startVtol() {
+        log("Inicio: AUTO → armar → despegue VERTICAL a %.0f m y transición a avión. Aléjate del aparato.".format(takeoffAlt))
+        setMode("AUTO")
+        main.postDelayed({
+            if (modeName(customMode) != "AUTO") { log("⛔ No entra en AUTO. No se arma."); return@postDelayed }
+            command(400, 1.0, onAck = { r ->
+                if (r != 0) log("⛔ No se pudo armar (${ACK_TXT.getOrElse(r) { "$r" }}). Revisa los mensajes PreArm.")
+                else log("Armado en AUTO: despegando en vertical.")
+            })
+        }, 1200)
     }
 
     /**
@@ -483,6 +505,16 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
     override fun cancelReturnHome() { setMode("LOITER"); log("Vuelta a casa cancelada: LOITER.") }
 
     override fun land() {
+        if (isVtol) {
+            if (missionUploaded && landSeq > 0) {
+                // Al final de la misión: espiral de bajada sobre la toma y aterrizaje vertical.
+                command(224, landSeq.toDouble(), onAck = { r ->
+                    if (r != 0) { log("No acepta saltar al aterrizaje: QRTL (vuelve y aterriza en vertical en la casa)."); setMode("QRTL") }
+                    else { setMode("AUTO"); log("Aterrizando: espiral sobre la toma y bajada vertical.") }
+                })
+            } else { setMode("QRTL"); log("Aterrizando: QRTL (vuelve y aterriza en vertical en la casa).") }
+            return
+        }
         if (isPlane) {
             if (missionUploaded && landSeq > 0) {
                 // Salta al punto de alineación de la misión (MAV_CMD_DO_SET_MISSION_CURRENT) y sigue en AUTO.
@@ -530,7 +562,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         val home = if (telemetry.homeLat != 500.0) LatLon(telemetry.homeLat, telemetry.homeLon)
                    else if (telemetry.lat != 500.0) LatLon(telemetry.lat, telemetry.lon) else null
         val landStart = (params["RTL_AUTOLAND"] ?: 0.0) > 0.0
-        val conv = try { ArduMission.convert(plan, home, isPlane, landStart) } catch (t: Throwable) { log("⛔ ${t.message}"); done(false); return }
+        val conv = try { ArduMission.convert(plan, home, isPlane, landStart, isVtol) } catch (t: Throwable) { log("⛔ ${t.message}"); done(false); return }
         conv.notes.forEach { log(it) }
         mission = conv.items; seqToItem = conv.seqToItem; landSeq = conv.landSeq; missionCount = mission.size; takeoffAlt = conv.takeoffAlt
         missionUploaded = false

@@ -1302,6 +1302,17 @@ class MainActivity : Activity(), DroneLink.Listener {
                 .setMessage(tr("La controladora aún no se ha identificado. Espera a que llegue su HEARTBEAT y vuelve a intentarlo."))
                 .setPositiveButton(tr("Entendido"), null).show(); return
         }
+        if (!native && model == 6 && !p.isVtol) {
+            AlertDialog.Builder(this).setTitle(tr("⛔ Plan no apto para VTOL"))
+                .setMessage(tr("Estás conectado a un VTOL (QuadPlane, como el Swan K1) y este plan no despega ni aterriza en vertical. En el planificador cambia a «⇅ VTOL Swan K1» y genera el plan de nuevo."))
+                .setPositiveButton(tr("Entendido"), null).show(); return
+        }
+        if (!native && (model == 4 || model == 5) && p.isVtol) {
+            AlertDialog.Builder(this).setTitle(tr("⛔ Plan de VTOL"))
+                .setMessage(if (model == 4) tr("Este plan es para un VTOL (despegue vertical y pasadas en avión) y estás conectado a un multirrotor. En el planificador cambia a «✚ Multirrotor» y genera el plan de nuevo.")
+                    else tr("Este plan es para un VTOL (despegue vertical) y estás conectado a un ala fija sin motores de elevación. En el planificador cambia a «✈ Ala fija», fija el aterrizaje (🛬) y genera el plan de nuevo."))
+                .setPositiveButton(tr("Entendido"), null).show(); return
+        }
         if (!native && model == 4 && p.isFixedWing) {
             AlertDialog.Builder(this).setTitle(tr("⛔ Plan de ala fija"))
                 .setMessage(tr("Este plan es de ALA FIJA (lanzamiento y aproximación para aterrizar) y estás conectado a un multirrotor. En el planificador cambia a «✚ Multirrotor» y genera el plan de nuevo."))
@@ -1497,8 +1508,8 @@ class MainActivity : Activity(), DroneLink.Listener {
     // ------------------------------------------------------------------ meteo + Kp
 
     private fun airframeNow(): Airframe = when (link.telemetry.droneModel) {
-        1 -> Airframe.BLUEGRASS; 2 -> Airframe.DISCO; 3 -> Airframe.ANAFI; 4 -> Airframe.AP_COPTER; 5 -> Airframe.AP_PLANE
-        else -> if (Flavor.ARDUPILOT) (if (prefs.getString("airframe", "BLUEGRASS") == "DISCO") Airframe.AP_PLANE else Airframe.AP_COPTER)
+        1 -> Airframe.BLUEGRASS; 2 -> Airframe.DISCO; 3 -> Airframe.ANAFI; 4 -> Airframe.AP_COPTER; 5 -> Airframe.AP_PLANE; 6 -> Airframe.AP_VTOL
+        else -> if (Flavor.ARDUPILOT) (when (prefs.getString("airframe", "BLUEGRASS")) { "DISCO" -> Airframe.AP_PLANE; "VTOL" -> Airframe.AP_VTOL; else -> Airframe.AP_COPTER })
         else if (!Flavor.FIXED_WING) Airframe.ANAFI else if (prefs.getString("airframe", "BLUEGRASS") == "DISCO") Airframe.DISCO else Airframe.BLUEGRASS
     }
 
@@ -1618,7 +1629,8 @@ class MainActivity : Activity(), DroneLink.Listener {
         val p = plan ?: return
         if ((link.telemetry.droneModel == 2 && !p.isFixedWing) || (link.telemetry.droneModel == 1 && p.isFixedWing)) { discoGate(p) {}; return }
         if (Flavor.ARDUPILOT && p.items.firstOrNull()?.let { it.index == 0 && it.frame == 0 } != true &&
-            ((link.telemetry.droneModel == 5 && !p.isFixedWing) || (link.telemetry.droneModel == 4 && p.isFixedWing))) { discoGate(p) {}; return }
+            ((link.telemetry.droneModel == 5 && !p.isFixedWing) || (link.telemetry.droneModel == 4 && (p.isFixedWing || p.isVtol)) ||
+             (link.telemetry.droneModel == 6 && !p.isVtol) || (link.telemetry.droneModel == 5 && p.isVtol))) { discoGate(p) {}; return }
         val t = link.telemetry
         val issues = ArrayList<String>()
         if (!t.gpsFix) issues.add(tr("El dron NO tiene fix GPS."))
@@ -1743,6 +1755,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         msg.append(trf("🌤 Previsión (informativa): %1\$s\nManda el viento que veas en el campo.\n\n", meteoNote))
         msg.append(when (t.droneModel) {
             2 -> tr("La Disco ya está en el aire: al iniciar dejará los círculos e irá a la primera pasada. Marca todo para poder volar:")
+            6 -> tr("Al pulsar VOLAR el VTOL se arma en AUTO y DESPEGA EN VERTICAL: aléjate y deja despejado alrededor. Marca todo para poder volar:")
             5 -> tr("Al pulsar VOLAR el avión se arma en AUTO: LÁNZALO A MANO de cara al viento; el motor arranca al detectar el lanzamiento. Marca todo para poder volar:")
             4 -> tr("Al pulsar VOLAR el dron se arma y DESPEGA solo (GUIDED) y luego sigue la misión (AUTO). Marca todo para poder volar:")
             else -> tr("Si el dron está en tierra, DESPEGARÁ solo. Marca todo para poder volar:")

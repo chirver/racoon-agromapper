@@ -67,6 +67,8 @@ interface Link {
     fun takePhoto(): Boolean = false
     /** Inclinación actual de la cámara en grados (−90 = abajo), o null si no se sabe. */
     fun gimbalPitch(): Double? = null
+    /** Parámetro de la controladora ya leído (ArduPilot); null si no se conoce. */
+    fun param(name: String): Double? = null
 }
 
 /** Opciones del desplegable de conexión. */

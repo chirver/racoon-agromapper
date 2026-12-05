@@ -223,9 +223,10 @@ class PlannerActivity : Activity(), MapView.Listener {
         airBtn = button("", C_GREY) { toggleAirframe() }
         tools.addView(row(airBtn, sigpacBtn, layerBtn, button(tr("📥 Offline"), C_GREY) { offlineDialog() }))
         landBtn = button(tr("🛬 Aterrizaje"), C_GREY) { toggleLandingMode() }
-        val discoRow = row(landBtn,
-            button(tr("🌬 Según viento"), C_GREY) { landingFromWind() },
-            button(tr("Aprox…"), C_GREY) { approachDialog() },
+        windBtn = button(tr("🌬 Según viento"), C_GREY) { landingFromWind() }
+        aproxBtn = button(tr("Aprox…"), C_GREY) { approachDialog() }
+        planeBtn = button(tr("✈ Avión…"), C_GREY) { planeDialog() }
+        val discoRow = row(landBtn, windBtn, aproxBtn, planeBtn,
             button("", C_GREY) { toggleDroneCamera() }.also { camBtn = it })
         tools.addView(discoRow); this.discoRow = discoRow
         tools.addView(row(
@@ -295,6 +296,7 @@ class PlannerActivity : Activity(), MapView.Listener {
         when (Session.link?.telemetry?.droneModel) {
             1, 4 -> prefs.edit().putString("airframe", "BLUEGRASS").apply()
             2, 5 -> prefs.edit().putString("airframe", "DISCO").apply()
+            6 -> prefs.edit().putString("airframe", "VTOL").apply()
         }
         updateAirframeUi()
         return frame
@@ -332,6 +334,11 @@ class PlannerActivity : Activity(), MapView.Listener {
 
     override fun onMapTap(p: LatLon) {
         if (sigpacMode) { querySigpac(p); return }
+        if (landStep == 1 && isVtol) {
+            Session.fixedWing = Session.fixedWing.copy(landing = p, headingSet = true, elevSet = true, elevDiff = 0.0)
+            landStep = 0; landBtn.text = tr("🛬 Toma VTOL"); setBtnColor(landBtn, C_GREY)
+            recompute(); return
+        }
         if (landStep == 1) {
             Session.fixedWing = Session.fixedWing.copy(landing = p, headingSet = false, elevSet = false, elevDiff = 0.0)
             landStep = 2; landBtn.text = tr("Toca DE DÓNDE llega…")
@@ -696,29 +703,112 @@ class PlannerActivity : Activity(), MapView.Listener {
     private lateinit var airBtn: Button
     private lateinit var landBtn: Button
     private lateinit var camBtn: Button
+    private lateinit var windBtn: Button
+    private lateinit var aproxBtn: Button
+    private lateinit var planeBtn: Button
     private lateinit var discoRow: View
     /** 0 nada · 1 esperando el punto de toma · 2 esperando de dónde llega el avión. */
     private var landStep = 0
 
-    private val isDisco get() = Flavor.FIXED_WING && prefs.getString("airframe", "BLUEGRASS") == "DISCO"
+    /** Plan de ala fija (Disco, ala ArduPilot o VTOL: pasadas con giros amplios). */
+    private val isDisco get() = Flavor.FIXED_WING && prefs.getString("airframe", "BLUEGRASS").let { it == "DISCO" || (it == "VTOL" && Flavor.ARDUPILOT) }
+    /** VTOL de ArduPilot (HEQ Swan K1): despegue y toma verticales. */
+    private val isVtol get() = Flavor.ARDUPILOT && prefs.getString("airframe", "BLUEGRASS") == "VTOL"
+
+    /** Características del avión elegido, con lo que haya cambiado el piloto en «✈ Avión…». */
+    private fun applyProfile() {
+        if (!Flavor.ARDUPILOT) { FixedWing.profile = FixedWing.DISCO; return }
+        val base = if (isVtol) FixedWing.SWAN else FixedWing.PLANE
+        val k = "fw_${base.id}_"
+        FixedWing.profile = base.copy(
+            cruise = prefs.getFloat(k + "cruise", base.cruise.toFloat()).toDouble(),
+            turnRadius = prefs.getFloat(k + "radius", base.turnRadius.toFloat()).toDouble(),
+            runIn = maxOf(prefs.getFloat(k + "radius", base.turnRadius.toFloat()).toDouble() + 10.0, base.runIn),
+            usableMin = prefs.getFloat(k + "minutes", base.usableMin.toFloat()).toDouble(),
+            vtolAlt = prefs.getFloat(k + "vtolalt", base.vtolAlt.toFloat()).toDouble())
+    }
+
+    private fun planeDialog() {
+        applyProfile()
+        val pr = FixedWing.profile
+        val base = if (isVtol) FixedWing.SWAN else FixedWing.PLANE
+        val k = "fw_${base.id}_"
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val (v1, e1) = field(tr("Velocidad de crucero (m/s)"), fmt(pr.cruise), tr("AIRSPEED_CRUISE en ArduPilot"))
+        val (v2, e2) = field(tr("Radio de giro (m)"), fmt(pr.turnRadius), tr("con margen: los giros entre pasadas serán de 2× este radio"))
+        val (v3, e3) = field(tr("Autonomía útil (min)"), fmt(pr.usableMin), tr("dejando reserva para volver y aterrizar"))
+        box.addView(v1); box.addView(v2); box.addView(v3)
+        var e4: EditText? = null
+        if (isVtol) { val (v4, ee) = field(tr("Altura de transición (m)"), fmt(pr.vtolAlt), tr("despega y aterriza en vertical hasta aquí")); box.addView(v4); e4 = ee }
+        // Con el avión conectado: radio a partir de su crucero y su alabeo máximo (r = v² / (g·tan φ)), con un 30 % de margen.
+        val link = Session.link
+        val cr = link?.param("AIRSPEED_CRUISE") ?: link?.param("TRIM_ARSPD_CM")?.div(100.0)
+        val roll = link?.param("ROLL_LIMIT_DEG") ?: link?.param("LIM_ROLL_CD")?.div(100.0)
+        var suggestion: Pair<Double, Double>? = null
+        if (cr != null && cr > 3 && roll != null && roll in 10.0..80.0) {
+            val r = 1.3 * cr * cr / (9.81 * Math.tan(Math.toRadians(roll)))
+            suggestion = Pair(cr, Math.ceil(r / 5) * 5)
+        }
+        box.addView(TextView(this).apply {
+            setTextColor(C_DIM); textSize = 12f
+            text = (if (isVtol) tr("HEQ Swan K1: no tiene alerones ni timón, gira con la diferencia de empuje de los motores y abre mucho los giros. Por defecto 80 m de radio; si en Mission Planner veías que se pasaba de largo en los giros, súbelo. ") else "") +
+                (suggestion?.let { trf("Avión conectado: crucero %1\$s m/s y alabeo máx. %2\$s° → radio ≈ %3\$s m.", fmt(it.first), fmt(roll!!), fmt(it.second)) }
+                    ?: tr("Conecta el avión para calcular el radio con sus parámetros (crucero y alabeo máximo)."))
+        })
+        val dlg = AlertDialog.Builder(this).setTitle(if (isVtol) tr("VTOL · HEQ Swan K1") else tr("Ala fija ArduPilot")).setView(box)
+            .setNegativeButton(tr("Cancelar"), null)
+            .setNeutralButton(tr("Valores de fábrica")) { _, _ ->
+                prefs.edit().remove(k + "cruise").remove(k + "radius").remove(k + "minutes").remove(k + "vtolalt").apply()
+                applyProfile(); recompute()
+            }
+            .setPositiveButton(tr("Aplicar")) { _, _ ->
+                val ed = prefs.edit()
+                num(e1)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "cruise", it.coerceIn(8.0, 30.0).toFloat()) }
+                num(e2)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "radius", it.coerceIn(25.0, 250.0).toFloat()) }
+                num(e3)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "minutes", it.coerceIn(5.0, 120.0).toFloat()) }
+                e4?.let { num(it) }?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "vtolalt", it.coerceIn(15.0, 60.0).toFloat()) }
+                ed.apply(); applyProfile(); recompute()
+            }.create()
+        dlg.show()
+        suggestion?.let { sg ->
+            // Botón rápido: rellenar con lo calculado del avión conectado.
+            box.addView(button(tr("Usar los del avión conectado"), C_BLUE) { e1.setText(fmt(sg.first)); e2.setText(fmt(sg.second)) })
+        }
+    }
 
     private fun updateAirframeUi() {
+        applyProfile()
         airBtn.text = if (!Flavor.FIXED_WING) tr("✚ ANAFI")
-            else if (Flavor.ARDUPILOT) (if (isDisco) tr("✈ Ala fija") else tr("✚ Multirrotor"))
+            else if (Flavor.ARDUPILOT) (if (isVtol) tr("⇅ VTOL Swan K1") else if (isDisco) tr("✈ Ala fija") else tr("✚ Multirrotor"))
             else if (isDisco) tr("✈ Disco") else tr("✚ Bluegrass")
         setBtnColor(airBtn, if (isDisco) C_AMBER else C_BLUE)
         discoRow.visibility = if (isDisco) View.VISIBLE else View.GONE
-        camBtn.text = if (Session.fixedWing.droneCamera) tr("📷 Dron") else tr("📷 Libre")
-        homeBtn.text = if (isDisco) tr("Lanzam.…") else tr("Casa…")
+        windBtn.visibility = if (isVtol) View.GONE else View.VISIBLE
+        aproxBtn.visibility = if (isVtol) View.GONE else View.VISIBLE
+        planeBtn.visibility = if (Flavor.ARDUPILOT) View.VISIBLE else View.GONE
+        if (landStep == 0) landBtn.text = if (isVtol) tr("🛬 Toma VTOL") else tr("🛬 Aterrizaje")
+        camBtn.text = if (Flavor.ARDUPILOT) (if (Session.fixedWing.droneCamera) tr("📷 Controladora") else tr("📷 Libre"))
+            else if (Session.fixedWing.droneCamera) tr("📷 Dron") else tr("📷 Libre")
+        homeBtn.text = if (isDisco && !isVtol) tr("Lanzam.…") else tr("Casa…")
         fSpeed.isEnabled = !isDisco
     }
 
     private fun toggleAirframe() {
         if (!Flavor.FIXED_WING) { Toast.makeText(this, tr("Esta app es para la ANAFI (multirrotor)"), Toast.LENGTH_SHORT).show(); return }
-        val next = if (isDisco) "BLUEGRASS" else "DISCO"
+        val next = if (Flavor.ARDUPILOT) (if (isVtol) "BLUEGRASS" else if (isDisco) "VTOL" else "DISCO")
+                   else if (isDisco) "BLUEGRASS" else "DISCO"
         prefs.edit().putString("airframe", next).apply()
         landStep = 0
-        if (next == "DISCO") {
+        applyProfile()
+        if (next == "VTOL") {
+            fOver.setText(fmt(maxOf(num(fOver) ?: 0.0, FixedWing.RUN_IN)))
+            if ((num(fAlt) ?: 0.0) < FixedWing.MIN_ALT) fAlt.setText(fmt(100.0))
+            Toast.makeText(this, tr("Modo VTOL (Swan K1): despegue y toma verticales, pasadas en avión con giros amplios"), Toast.LENGTH_LONG).show()
+        } else if (next == "DISCO" && Flavor.ARDUPILOT) {
+            fOver.setText(fmt(maxOf(num(fOver) ?: 0.0, FixedWing.RUN_IN)))
+            if ((num(fAlt) ?: 0.0) < FixedWing.MIN_ALT) fAlt.setText(fmt(100.0))
+            Toast.makeText(this, tr("Modo ala fija: lanzamiento a mano, pasadas con giros amplios y aterrizaje planificado"), Toast.LENGTH_LONG).show()
+        } else if (next == "DISCO") {
             fOver.setText(fmt(maxOf(num(fOver) ?: 0.0, FixedWing.RUN_IN)))
             if ((num(fAlt) ?: 0.0) < FixedWing.MIN_ALT) fAlt.setText(fmt(100.0))
             Toast.makeText(this, tr("Modo Disco: pasadas de ala fija y aterrizaje planificado"), Toast.LENGTH_SHORT).show()
@@ -735,7 +825,9 @@ class PlannerActivity : Activity(), MapView.Listener {
         if (landStep != 0) { landStep = 0; landBtn.text = tr("🛬 Aterrizaje"); setBtnColor(landBtn, C_GREY); return }
         sigpacMode = false; settingHome = false
         landStep = 1; landBtn.text = tr("Toca el punto de TOMA…"); setBtnColor(landBtn, C_AMBER)
-        Toast.makeText(this, tr("Toca dónde quieres que toque tierra la Disco (zona despejada)"), Toast.LENGTH_LONG).show()
+        Toast.makeText(this, if (isVtol) tr("Toca dónde quieres que aterrice en vertical (zona despejada). Sin marcar, aterriza en la casa.")
+            else if (Flavor.ARDUPILOT) tr("Toca dónde quieres que toque tierra el avión (zona despejada)")
+            else tr("Toca dónde quieres que toque tierra la Disco (zona despejada)"), Toast.LENGTH_LONG).show()
     }
 
     /** Final de cara al viento: el avión vuela HACIA donde viene el viento. */
@@ -791,7 +883,14 @@ class PlannerActivity : Activity(), MapView.Listener {
 
     private fun toggleDroneCamera() {
         val on = !Session.fixedWing.droneCamera
-        if (on) AlertDialog.Builder(this).setTitle(tr("¿La Disco gobierna la Sequoia?"))
+        if (on && Flavor.ARDUPILOT) AlertDialog.Builder(this).setTitle(tr("¿Dispara la controladora?"))
+            .setMessage(tr("Solo si la cámara está cableada a la controladora y configurada en ArduPilot (CAM1_TYPE, relé o servo): la misión le manda disparar cada cierta distancia en cada pasada. ") +
+                tr("Una Sequoia sin cable va por libre: déjalo en «Libre» y prepárala por WiFi (disparo por GPS) antes de despegar."))
+            .setNegativeButton(tr("No, por libre"), null)
+            .setPositiveButton(tr("Sí, la controladora")) { _, _ ->
+                Session.fixedWing = Session.fixedWing.copy(droneCamera = true); updateAirframeUi(); recompute()
+            }.show()
+        else if (on) AlertDialog.Builder(this).setTitle(tr("¿La Disco gobierna la Sequoia?"))
             .setMessage(tr("Solo en una Disco-Pro AG con la función Sequoia activa. En una Disco FPV la Sequoia va por libre: ") +
                 tr("déjalo en «Libre» y prepárala por WiFi antes de lanzar."))
             .setNegativeButton(tr("No, por libre"), null)
@@ -846,7 +945,8 @@ class PlannerActivity : Activity(), MapView.Listener {
         val (home, src) = homeAndSource()
         homeText.text = src
         map.home = home
-        map.landing = if (isDisco && Session.fixedWing.landing != null && landStep != 1) Session.fixedWing else null
+        map.landing = if (isDisco && !isVtol && Session.fixedWing.landing != null && landStep != 1) Session.fixedWing else null
+        map.vtolLanding = if (isVtol && landStep != 1) (Session.fixedWing.landing ?: home) else null
         result = null
         val p = readParams()
         if (p == null) { stats.text = tr("Revisa los parámetros (números)."); map.passes = emptyList(); return }

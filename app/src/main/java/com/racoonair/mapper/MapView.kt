@@ -77,6 +77,8 @@ class MapView(ctx: Context) : View(ctx) {
     var home: LatLon? = null; set(v) { field = v; invalidate() }
     /** Ala fija: aterrizaje planificado (cono de aproximación, alineación y punto de toma). */
     var landing: FixedWing? = null; set(v) { field = v; invalidate() }
+    /** VTOL: punto de toma vertical (con el círculo de la espiral de bajada). */
+    var vtolLanding: LatLon? = null; set(v) { field = v; invalidate() }
     private val conePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5539A7FF; style = Paint.Style.FILL }
     private val coneEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF39A7FF.toInt(); style = Paint.Style.STROKE; strokeWidth = 3f }
     private val finalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF39A7FF.toInt(); strokeWidth = 6f }
@@ -233,6 +235,9 @@ class MapView(ctx: Context) : View(ctx) {
         val cx = lonToX(centerLon, zoom); val cy = latToY(centerLat, zoom)
         return LatLon(yToLat(cy + sy - height / 2.0, zoom), xToLon(cx + sx - width / 2.0, zoom))
     }
+
+    /** Metros por píxel de pantalla a la latitud [lat] con el zoom actual. */
+    fun metersPerPixel(lat: Double): Double = 156543.03392 * Math.cos(Math.toRadians(lat)) / 2.0.pow(zoom) * 256.0 / TILE
 
     fun setCenter(p: LatLon, z: Double? = null) {
         centerLat = p.lat; centerLon = p.lon
@@ -431,6 +436,15 @@ class MapView(ctx: Context) : View(ctx) {
             prev?.let { canvas.drawLine(it[0], it[1], a[0], a[1], linkPaint) }
             canvas.drawLine(a[0], a[1], b[0], b[1], passPaint)
             prev = b
+        }
+        vtolLanding?.let { vl ->
+            val l = toScreen(vl)
+            prev?.let { canvas.drawLine(it[0], it[1], l[0], l[1], linkPaint) }
+            val r = (FixedWing.TURN_RADIUS / metersPerPixel(vl.lat)).toFloat()
+            canvas.drawCircle(l[0], l[1], r, coneEdge)
+            canvas.drawCircle(l[0], l[1], 22f, landPaint)
+            textPaint.color = Color.WHITE; textPaint.textSize = 30f
+            canvas.drawText("H", l[0], l[1] + 11f, textPaint)
         }
         val fw = landing
         val ld = fw?.landing

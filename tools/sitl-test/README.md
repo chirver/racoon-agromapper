@@ -16,8 +16,13 @@ build/sitl/bin/arducopter --model + --home 39.8628,-4.0273,530,0 \
 FLAVOR=ardupilot bash build-local/build_apk.sh            # deja las clases en $OUT/ardupilot/classes
 javac -d stubs-out $(find stubs -name '*.java')
 kotlinc Harness.kt -cp "stubs-out:$OUT/ardupilot/classes:$ANDROID_JAR" -d harness-out
-java -cp "stubs-out:harness-out:$OUT/ardupilot/classes:$STDLIB_JAR" HarnessKt copter      # o copter-rtl, plane, plane-land
+java -cp "stubs-out:harness-out:$OUT/ardupilot/classes:$STDLIB_JAR" HarnessKt copter      # o copter-rtl, plane, plane-land, vtol, vtol-land
 ```
 
 Ala fija: añade `TKOFF_THR_MINACC 15` a los parámetros (la app no arma sin él) y lanza `shove.py`, que pone
 `TKOFF_THR_MINACC 0` una vez armado para que el avión simulado despegue por pista (SITL no simula el lanzamiento a mano).
+
+VTOL (Swan K1 y otros QuadPlane): `build/sitl/bin/arduplane --model quadplane --defaults Tools/autotest/default_params/quadplane.parm -I0`
+y `HarnessKt vtol`. El modelo `quadplane-copter_tailsitter` de SITL (el tipo del Swan K1) arma y acelera los motores, pero el
+modelo físico no levanta del suelo (pasa igual con pymavlink a mano); la misión se ha probado con el QuadPlane normal.
+Ojo: ese modelo se anuncia como MAV_TYPE 1 (avión); la app lo reconoce como VTOL al leer Q_ENABLE.

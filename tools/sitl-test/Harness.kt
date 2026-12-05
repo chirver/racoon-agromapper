@@ -4,7 +4,7 @@ import kotlin.concurrent.thread
 
 fun main(args: Array<String>) {
     val plane = args.getOrNull(0)?.startsWith("plane") == true
-    val landEarly = args.getOrNull(0) == "plane-land"
+    val landEarly = args.getOrNull(0) == "plane-land" || args.getOrNull(0) == "vtol-land"
     var landSent = false
     val rtlTest = args.getOrNull(0) == "copter-rtl"
     var step = 0; var tStep = 0L
@@ -28,17 +28,23 @@ fun main(args: Array<String>) {
     waitFor("conexión", 30) { link.isConnected }
     waitFor("GPS+EKF+PreArm", 120) { t.components["EKF"] == true && t.components["PreArm"] == true && t.homeLat != 500.0 }
     val home = LatLon(t.homeLat, t.homeLon)
+    println("${ts()} MODELO droneModel=${t.droneModel} ${t.productName}")
     // Parcela de ~120 × 90 m al norte-este de la casa.
     val dLat = 1.0 / 111_320; val dLon = 1.0 / (111_320 * Math.cos(Math.toRadians(home.lat)))
     fun p(e: Double, n: Double) = LatLon(home.lat + n * dLat, home.lon + e * dLon)
-    val poly = listOf(p(40.0, 40.0), p(160.0, 40.0), p(160.0, 130.0), p(40.0, 130.0))
-    val txt = if (!plane) {
+    val big = args.getOrNull(0)?.startsWith("vtol") == true
+    val poly = if (big) listOf(p(100.0, 100.0), p(400.0, 100.0), p(400.0, 300.0), p(100.0, 300.0)) else listOf(p(40.0, 40.0), p(160.0, 40.0), p(160.0, 130.0), p(40.0, 130.0))
+    val vtol = args.getOrNull(0)?.startsWith("vtol") == true
+    val txt = if (vtol) {
+        FixedWing.profile = FixedWing.SWAN
+        GridPlanner.plan(poly, home, GridParams(altitude = 70.0, speed = 17.0, camera = Camera.SEQUOIA_AP, fixedWing = FixedWing(droneCamera = true))).toMavlink()
+    } else if (!plane) {
         GridPlanner.plan(poly, home, GridParams(altitude = 40.0, speed = 8.0, camera = Camera.SEQUOIA_AP)).toMavlink()
     } else {
         val fw = FixedWing(landing = p(0.0, -20.0), finalHeading = 180.0)
         GridPlanner.plan(poly, home, GridParams(altitude = 60.0, speed = 14.0, camera = Camera.SEQUOIA_AP, fixedWing = fw)).toMavlink()
     }
-    println(txt.lines().take(12).joinToString("\n")); println("…")
+    println(txt.lines().take(8).joinToString("\n")); println("…"); println(txt.lines().takeLast(4).joinToString("\n"))
     val plan = FlightPlan.parse(txt)
     var up: Boolean? = null
     link.uploadPlan(plan) { up = it }

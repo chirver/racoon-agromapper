@@ -40,7 +40,10 @@ enum class Airframe(
     ANAFI(tr("ANAFI (multirrotor)"), 14.0, 8.0, 11.0, 14.0, -10.0, 40.0, 25.0, null, false),
     // ArduPilot: no hay fabricante que dé límites; criterios prudentes de la app para multirrotores y alas de ~1 m.
     AP_COPTER(tr("Multirrotor ArduPilot"), 10.0, 7.0, 9.0, 12.0, -10.0, 40.0, 15.0, null, false),
-    AP_PLANE(tr("Ala fija ArduPilot"), 12.0, 7.0, 10.0, 13.0, -10.0, 40.0, 30.0, 14.0, true);
+    AP_PLANE(tr("Ala fija ArduPilot"), 12.0, 7.0, 10.0, 13.0, -10.0, 40.0, 30.0, 14.0, true),
+    // HEQ Swan K1: resistencia al viento Beaufort 5 (≈10 m/s, fabricante), ~60 min en avión. Lo delicado es el
+    // vuelo estacionario del despegue y la toma (sin superficies de control): ámbar y rojo antes que el ala.
+    AP_VTOL(tr("VTOL ArduPilot (Swan K1)"), 10.5, 6.0, 8.0, 11.0, -10.0, 40.0, 60.0, 17.0, true);
 
     /**
      * Cuánto se alarga el vuelo con viento W (m/s) respecto a la calma.

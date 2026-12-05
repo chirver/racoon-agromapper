@@ -20,12 +20,20 @@ object ArduMission {
     private const val NAV_RTL = 20
     private const val NAV_LAND = 21
     private const val NAV_TAKEOFF = 22
+    private const val NAV_LOITER_TO_ALT = 31
+    private const val NAV_VTOL_TAKEOFF = 84
+    private const val NAV_VTOL_LAND = 85
     private const val DO_LAND_START = 189
     private const val DO_CHANGE_SPEED = 178
     private const val DO_SET_ROI = 201
     private const val DO_MOUNT_CONTROL = 205
     private const val DO_SET_CAM_TRIGG_DIST = 206
     private const val CONDITION_DELAY = 112
+    /**
+     * ArduPlane: p2 de NAV_WAYPOINT = radio de aceptación (m; ArduCopter usa p1 como espera y lo ignora). Sin él empieza a girar hasta WP_RADIUS (90 m por
+     * defecto) antes del final de cada pasada y la recorta; con 5 m la vuela entera (la entrada recta ya da margen).
+     */
+    private const val PLANE_ACCEPT = 5.0
 
     // MAV_FRAME
     private const val F_GLOBAL = 0
@@ -48,11 +56,11 @@ object ArduMission {
     /**
      * [landStart]: insertar DO_LAND_START (ArduPlane solo arma con él si RTL_AUTOLAND ≠ 0).
      */
-    fun convert(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean = true): Result {
+    fun convert(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean = true, isVtol: Boolean = false): Result {
         val src = plan.items
         val native = src.firstOrNull()?.let { it.index == 0 && it.frame == F_GLOBAL && it.command == NAV_WAYPOINT } == true &&
             src.none { it.command >= 50000 || it.command == 2000 || it.command == 2001 }
-        return if (native) passThrough(plan, droneHome) else fromParrot(plan, droneHome, isPlane, landStart)
+        return if (native) passThrough(plan, droneHome) else if (isVtol || plan.isVtol) fromVtol(plan, droneHome) else fromParrot(plan, droneHome, isPlane, landStart)
     }
 
     /** Plan de Mission Planner/QGC: misma lista, con la casa (ítem 0) puesta donde está el dron. */
@@ -67,6 +75,49 @@ object ArduMission {
         }
         val to = plan.items.firstOrNull { it.command == NAV_TAKEOFF }?.alt ?: plan.items.filter { it.command == NAV_WAYPOINT }.drop(1).firstOrNull()?.alt ?: 10.0
         return Result(out, map, to, listOf("Plan de Mission Planner/QGC: se sube tal cual (${out.size} ítems)."))
+    }
+
+    /**
+     * Planes VTOL de la app: NAV_VTOL_TAKEOFF → puntos en avión → NAV_LOITER_TO_ALT sobre la toma → NAV_VTOL_LAND.
+     * Los de ala fija o multirrotor que lleguen aquí se adaptan: despegue y toma verticales.
+     */
+    private fun fromVtol(plan: FlightPlan, droneHome: LatLon?): Result {
+        val src = plan.items
+        val notes = ArrayList<String>()
+        val out = ArrayList<Item>(); val map = ArrayList<Int>()
+        fun add(i: Item, from: Int) { out.add(i); map.add(from) }
+        val homeP = droneHome ?: plan.homePoint?.let { LatLon(it.lat, it.lon) } ?: plan.waypoints.firstOrNull()?.let { LatLon(it.lat, it.lon) }
+            ?: throw IllegalArgumentException("Plan sin posiciones")
+        add(loc(F_GLOBAL_INT, NAV_WAYPOINT, 0.0, 0.0, 0.0, 0.0, homeP.lat, homeP.lon, 0.0), -1)
+        val first = src.firstOrNull()?.index ?: 0
+        val to = src.firstOrNull { it.command == NAV_VTOL_TAKEOFF || it.command == NAV_TAKEOFF }
+        val toAlt = (to?.alt ?: 30.0).coerceIn(10.0, 60.0)
+        add(loc(F_REL_INT, NAV_VTOL_TAKEOFF, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, toAlt), to?.index ?: first)
+        if (to == null || to.command == NAV_TAKEOFF) notes.add("VTOL: despegue vertical a %.0f m.".format(toAlt))
+        var landSeq = -1; var skipped = 0
+        for (it in src) {
+            when (it.command) {
+                NAV_VTOL_TAKEOFF, NAV_TAKEOFF -> {}
+                NAV_WAYPOINT -> add(loc(F_REL_INT, NAV_WAYPOINT, 0.0, PLANE_ACCEPT, 0.0, 0.0, it.lat, it.lon, it.alt), it.index)
+                NAV_LOITER_TO_ALT -> { if (landSeq < 0) landSeq = out.size
+                    add(loc(F_REL_INT, NAV_LOITER_TO_ALT, it.p1, it.p2, 0.0, it.p4, it.lat, it.lon, it.alt), it.index) }
+                NAV_VTOL_LAND, NAV_LAND -> { if (landSeq < 0) landSeq = out.size
+                    add(loc(F_REL_INT, NAV_VTOL_LAND, 0.0, 0.0, 0.0, 0.0, it.lat, it.lon, 0.0), it.index) }
+                NAV_RTL -> add(loc(F_REL_INT, NAV_RTL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), it.index)
+                FlightPlan.CMD_IMAGE_START -> {
+                    val d = if (it.p1 in 0.5..500.0) it.p1 else (plan.sequoiaTriggerMeters ?: 0.0)
+                    if (d > 0) add(nonLoc(DO_SET_CAM_TRIGG_DIST, d, 0.0, 1.0), it.index)
+                }
+                FlightPlan.CMD_IMAGE_STOP -> add(nonLoc(DO_SET_CAM_TRIGG_DIST, 0.0), it.index)
+                else -> skipped++
+            }
+        }
+        if (skipped > 0) notes.add("Omitidas $skipped órdenes que no aplican a un VTOL.")
+        if (src.none { it.command == NAV_VTOL_LAND || it.command == NAV_LAND || it.command == NAV_RTL }) {
+            add(loc(F_REL_INT, NAV_RTL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), src.last().index)
+            notes.add("El plan no aterrizaba: añadido RTL (con Q_RTL_MODE vuelve y aterriza en vertical).")
+        }
+        return Result(out, map, toAlt, notes, landSeq)
     }
 
     private fun fromParrot(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean): Result {
@@ -116,8 +167,8 @@ object ArduMission {
             when (it.command) {
                 NAV_TAKEOFF -> add(loc(F_REL_INT, NAV_TAKEOFF, if (isPlane) 12.0 else 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, it.alt), it.index)
                 NAV_WAYPOINT ->
-                    // p2 (radio de aceptación de Parrot) y p3 (radio de la aproximación de la Disco) a 0: los de ArduPilot (WP_RADIUS…).
-                    add(loc(F_REL_INT, NAV_WAYPOINT, 0.0, 0.0, 0.0, 0.0, it.lat, it.lon, it.alt), it.index)
+                    // p2: radio de aceptación (5 m en avión para no recortar las pasadas); p3 (radio de la aproximación de la Disco) a 0.
+                    add(loc(F_REL_INT, NAV_WAYPOINT, 0.0, if (isPlane) PLANE_ACCEPT else 0.0, 0.0, 0.0, it.lat, it.lon, it.alt), it.index)
                 NAV_LAND -> add(loc(F_REL_INT, NAV_LAND, 0.0, 0.0, 0.0, 0.0, it.lat, it.lon, if (isPlane) it.alt else 0.0), it.index)
                 NAV_RTL -> add(loc(F_REL_INT, NAV_RTL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), it.index)
                 DO_CHANGE_SPEED -> if (!isPlane && it.p2 > 0) add(nonLoc(DO_CHANGE_SPEED, 1.0, it.p2, -1.0), it.index)
