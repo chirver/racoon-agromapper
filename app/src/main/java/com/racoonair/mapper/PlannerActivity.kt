@@ -751,7 +751,7 @@ class PlannerActivity : Activity(), MapView.Listener {
         }
         box.addView(TextView(this).apply {
             setTextColor(C_DIM); textSize = 12f
-            text = (if (isVtol) tr("HEQ Swan K1: no tiene alerones ni timón, gira con la diferencia de empuje de los motores y abre mucho los giros. Por defecto 80 m de radio; si en Mission Planner veías que se pasaba de largo en los giros, súbelo. ") else "") +
+            text = (if (isVtol) tr("HEQ Swan K1: no tiene alerones ni timón, gira con la diferencia de empuje de los motores y abre mucho los giros. Por defecto 60 m de radio; con el avión conectado se calcula con sus parámetros. ") else "") +
                 (suggestion?.let { trf("Avión conectado: crucero %1\$s m/s y alabeo máx. %2\$s° → radio ≈ %3\$s m.", fmt(it.first), fmt(roll!!), fmt(it.second)) }
                     ?: tr("Conecta el avión para calcular el radio con sus parámetros (crucero y alabeo máximo)."))
         })

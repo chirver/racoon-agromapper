@@ -32,10 +32,11 @@ fun main(args: Array<String>) {
     // Parcela de ~120 × 90 m al norte-este de la casa.
     val dLat = 1.0 / 111_320; val dLon = 1.0 / (111_320 * Math.cos(Math.toRadians(home.lat)))
     fun p(e: Double, n: Double) = LatLon(home.lat + n * dLat, home.lon + e * dLon)
-    val big = args.getOrNull(0)?.startsWith("vtol") == true
+    val big = args.getOrNull(0)?.startsWith("vtol") == true && args.getOrNull(0) != "vtol-small"
     val poly = if (big) listOf(p(100.0, 100.0), p(400.0, 100.0), p(400.0, 300.0), p(100.0, 300.0)) else listOf(p(40.0, 40.0), p(160.0, 40.0), p(160.0, 130.0), p(40.0, 130.0))
     val vtol = args.getOrNull(0)?.startsWith("vtol") == true
     val txt = if (vtol) {
+        FixedWing.profile = FixedWing.SWAN
         FixedWing.profile = FixedWing.SWAN
         GridPlanner.plan(poly, home, GridParams(altitude = 70.0, speed = 17.0, camera = Camera.SEQUOIA_AP, fixedWing = FixedWing(droneCamera = true))).toMavlink()
     } else if (!plane) {
@@ -45,6 +46,8 @@ fun main(args: Array<String>) {
         GridPlanner.plan(poly, home, GridParams(altitude = 60.0, speed = 14.0, camera = Camera.SEQUOIA_AP, fixedWing = fw)).toMavlink()
     }
     println(txt.lines().take(8).joinToString("\n")); println("…"); println(txt.lines().takeLast(4).joinToString("\n"))
+    (GridPlanner.plan(poly, home, GridParams(altitude = 70.0, speed = 17.0, camera = Camera.SEQUOIA_AP, fixedWing = FixedWing(droneCamera = true))) as? PlanResult)?.let {
+        println("BLOQUEOS: " + it.blockers()); println("AVISOS: " + it.warnings().take(2)) }
     val plan = FlightPlan.parse(txt)
     var up: Boolean? = null
     link.uploadPlan(plan) { up = it }

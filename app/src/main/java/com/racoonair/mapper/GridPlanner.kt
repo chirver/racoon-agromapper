@@ -102,7 +102,7 @@ data class FixedWing(
         val DISCO = Profile("DISCO", 12.5, 40.0, 60.0, 50.0, 31.0, false)
         val PLANE = Profile("PLANE", 15.0, 50.0, 70.0, 50.0, 25.0, false)
         /** Swan K1: 10–25 m/s, ~60 min en avión y ~15 min en vuelo estacionario (fabricante). */
-        val SWAN = Profile("SWAN", 17.0, 80.0, 90.0, 50.0, 40.0, true)
+        val SWAN = Profile("SWAN", 17.0, 60.0, 90.0, 50.0, 40.0, true)
         /** El que usa el planificador ahora (lo fija la pantalla del planificador según el modo elegido). */
         @Volatile var profile: Profile = DISCO
         val isDiscoProfile get() = profile.id == "DISCO"
@@ -199,7 +199,6 @@ class GridResult(
             val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
             if (tight > 0 && FixedWing.isDiscoProfile) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: la Disco podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura o baja el solape lateral.", tight, (2 * FixedWing.TURN_RADIUS).toInt())+
                 (if (passes.size < 4) tr(" (con tan pocas pasadas no hay orden posible: amplía la zona)") else ""))
-            else if (tight > 0) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura, baja el solape lateral o revisa el radio de giro en «✈ Avión…».", tight, (2 * FixedWing.TURN_RADIUS).toInt()))
             if (params.altitude < FixedWing.MIN_ALT) b.add(minAltMsg())
             if (f.approachAlt !in 15.0..60.0) b.add(tr("Altura de aproximación entre 15 y 60 m."))
             if (f.approachDist !in 120.0..400.0) b.add(tr("Distancia de aproximación entre 120 y 400 m."))
@@ -229,8 +228,6 @@ class GridResult(
             val dl = GridPlanner.distance(home, ld)
             if (dl > 1000.0) b.add(trf("El punto de toma está a %1\$s m del despegue (máx. %2\$s m): ¿es de otra parcela? Vuelve a fijarlo.", dl.toInt(), 1000))
         }
-        val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
-        if (tight > 0) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura, baja el solape lateral o revisa el radio de giro en «✈ Avión…».", tight, (2 * FixedWing.TURN_RADIUS).toInt()))
         if (params.altitude < FixedWing.MIN_ALT) b.add(minAltMsg())
         if (params.altitude < FixedWing.profile.vtolAlt + 10) b.add(trf("Vuela al menos 10 m por encima de la altura de transición (%1\$s m).", FixedWing.profile.vtolAlt.toInt()))
         if (triggerDistance < FixedWing.CRUISE * params.camera.minIntervalS)
@@ -295,6 +292,13 @@ class GridResult(
             f.landing?.let { ld ->
                 val d = GridPlanner.distance(home, ld)
                 if (d > 500) w.add(trf("El punto de toma está a %1\$s m del lanzamiento: ¿lo verás bien?", d.toInt()))
+            }
+            // ArduPlane no se queda dando vueltas: si la siguiente pasada está más cerca que su diámetro de giro, hace
+            // un lazo, da el punto por pasado al cruzar su línea de llegada y se reengancha en la entrada recta
+            // (comprobado en SITL). Por eso en ArduPilot es un aviso, no un bloqueo como en la Disco.
+            if (!FixedWing.isDiscoProfile) {
+                val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
+                if (tight > 0) w.add(trf("%1\$s giro(s) más cerrados que el diámetro de giro (%2\$s m): los hará con un lazo y se enderezará en la entrada recta de %3\$s m. Si ves que entra torcido en las pasadas, sube «Margen extra» o revisa el radio en «✈ Avión…».", tight, (2 * FixedWing.TURN_RADIUS).toInt(), FixedWing.RUN_IN.toInt()))
             }
             w.add(trf("Los giros entre pasadas salen hasta ~%1\$s m fuera de la parcela: que no haya obstáculos ni zonas prohibidas alrededor.", (FixedWing.RUN_IN + 2 * FixedWing.TURN_RADIUS).toInt()))
             if (FixedWing.VTOL) w.add(trf("Toma VTOL: baja en espiral hasta %1\$s m sobre el punto de toma y desciende en vertical. Que esté despejado alrededor.", FixedWing.profile.vtolAlt.toInt()))
