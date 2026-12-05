@@ -76,11 +76,73 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
 
     override fun connect(choice: ConnectChoice) {
         if (isConnected || connecting) return
+        if (choice == ConnectChoice.ARDUPILOT_BT) { connectBt(); return }
+        try { connectUsb(choice) } catch (t: Throwable) {
+            connecting = false; telemetry.connection = "desconectado"; changed()
+            log("⛔ USB: ${t.javaClass.simpleName}: ${t.message}. Si es el cable del mando Skydroid, ese USB es el VÍDEO: la telemetría va por Bluetooth (elige «ArduPilot · Bluetooth»).")
+        }
+    }
+
+    // ---------------------------------------------------------------- Bluetooth (SPP)
+
+    @Volatile private var btSocket: android.bluetooth.BluetoothSocket? = null
+    private val SPP = java.util.UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun connectBt() {
+        val addr = Session.btAddress ?: run { log("Elige antes el dispositivo Bluetooth."); return }
+        val bt = android.bluetooth.BluetoothAdapter.getDefaultAdapter() ?: run { log("Este móvil no tiene Bluetooth."); return }
+        val dev = try { bt.getRemoteDevice(addr) } catch (t: Throwable) { log("Bluetooth: dirección no válida."); return }
+        modeName = "ArduPilot Bluetooth"
+        connecting = true; telemetry.connection = "conectando…"; changed()
+        log("Bluetooth: conectando con ${dev.name ?: addr}…")
+        Thread {
+            var sock: android.bluetooth.BluetoothSocket? = null
+            try {
+                try { bt.cancelDiscovery() } catch (_: Throwable) {}
+                sock = try {
+                    dev.createRfcommSocketToServiceRecord(SPP).also { it.connect() }
+                } catch (e: java.io.IOException) {
+                    // Algunos módulos no anuncian el servicio SPP: canal RFCOMM 1 directamente.
+                    try { sock?.close() } catch (_: Throwable) {}
+                    val m = dev.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                    (m.invoke(dev, 1) as android.bluetooth.BluetoothSocket).also { it.connect() }
+                }
+                val s = sock!!
+                if (!connecting) { s.close(); return@Thread }
+                btSocket = s
+                val out = s.outputStream
+                tx = { b -> out.write(b); out.flush() }
+                val parser = MavParser { m -> main.post { onMessage(m) } }
+                main.post {
+                    log("Bluetooth conectado. Esperando a la controladora (HEARTBEAT)…")
+                    telemetry.connection = "esperando HEARTBEAT"; changed(); startTimers()
+                }
+                val ins = s.inputStream; val buf = ByteArray(1024)
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    if (n > 0) parser.feed(buf.copyOf(n))
+                }
+                main.post { lostLink("Bluetooth cerrado") }
+            } catch (t: Throwable) {
+                try { sock?.close() } catch (_: Throwable) {}
+                main.post {
+                    if (btSocket == null) {
+                        connecting = false; telemetry.connection = "desconectado"; changed()
+                        log("⛔ Bluetooth: no conecta (${t.message ?: t.javaClass.simpleName}). ¿Mando encendido y emparejado? ¿Otra app (HEQ Fly, Mission Planner) lo está usando?")
+                    } else lostLink("Bluetooth: ${t.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun connectUsb(choice: ConnectChoice) {
         baud = if (choice == ConnectChoice.ARDUPILOT_USB_115200) 115200 else 57600
         modeName = "ArduPilot USB $baud"
         val um = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
         val drivers = prober().findAllDrivers(um)
-        if (drivers.isEmpty()) { log("No veo ninguna radio de telemetría por USB. Enchúfala (cable OTG) y vuelve a pulsar Conectar."); return }
+        if (drivers.isEmpty()) { log("No veo ninguna radio de telemetría por USB. Enchúfala (cable OTG) y vuelve a pulsar Conectar. (El USB de los mandos Skydroid es el vídeo: su telemetría va por Bluetooth.)"); return }
         val drv = drivers.first()
         val dev = drv.device
         log("Radio USB: ${dev.productName ?: "?"} (VID %04X PID %04X), %d baudios".format(dev.vendorId, dev.productId, baud))
@@ -160,6 +222,8 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
 
     private fun closePort() {
         tx = null
+        try { btSocket?.close() } catch (_: Throwable) {}
+        btSocket = null
         try { ioMgr?.stop() } catch (_: Throwable) {}
         ioMgr = null
         try { port?.close() } catch (_: Throwable) {}

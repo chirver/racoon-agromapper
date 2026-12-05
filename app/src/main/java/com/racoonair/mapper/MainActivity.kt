@@ -1237,6 +1237,7 @@ class MainActivity : Activity(), DroneLink.Listener {
             // GroundSDK usa la ubicación del móvil (casa, efemérides): pedir el permiso si falta.
             if (choice.platform == Platform.ANAFI && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 77)
+            if (choice == ConnectChoice.ARDUPILOT_BT && !pickBluetooth()) { refreshButtons(); return }
             onLog(trf("Conectando: %1\$s", choice.label))
             try { link.connect(choice) } catch (t: Throwable) {
                 Crumbs.write("connect EXC ${t.javaClass.name}: ${t.message}")
@@ -1245,6 +1246,42 @@ class MainActivity : Activity(), DroneLink.Listener {
             }
         }
         refreshButtons()
+    }
+
+    /**
+     * Telemetría por Bluetooth (mandos Skydroid T10/H12 del Swan K1, módulos HC-05…): elegir entre los
+     * dispositivos ya emparejados en Ajustes. Devuelve true si ya hay uno elegido y se puede conectar.
+     */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun pickBluetooth(): Boolean {
+        val bt = try { android.bluetooth.BluetoothAdapter.getDefaultAdapter() } catch (_: Throwable) { null }
+        if (bt == null) { onLog(tr("Este móvil no tiene Bluetooth.")); return false }
+        if (!bt.isEnabled) {
+            Toast.makeText(this, tr("Activa el Bluetooth y vuelve a pulsar Conectar."), Toast.LENGTH_LONG).show()
+            try { startActivity(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Throwable) {}
+            return false
+        }
+        val bonded = try { bt.bondedDevices.toList() } catch (t: Throwable) { onLog(trf("Bluetooth: %1\$s", t.message)); return false }
+        val saved = prefs.getString("bt_addr", null)
+        if (Session.btAddress == null && saved != null && bonded.any { it.address == saved }) Session.btAddress = saved
+        if (Session.btAddress != null && bonded.any { it.address == Session.btAddress }) return true
+        if (bonded.isEmpty()) {
+            AlertDialog.Builder(this).setTitle(tr("Bluetooth"))
+                .setMessage(tr("No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar."))
+                .setPositiveButton(tr("Abrir ajustes")) { _, _ -> try { startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Throwable) {} }
+                .setNegativeButton(tr("Cerrar"), null).show()
+            return false
+        }
+        val names = bonded.map { (it.name ?: "?") + "  ·  " + it.address }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("¿Por cuál llega la telemetría?"))
+            .setItems(names) { _, w ->
+                Session.btAddress = bonded[w].address
+                prefs.edit().putString("bt_addr", bonded[w].address).apply()
+                onConnectClicked()
+            }
+            .setNeutralButton(tr("Emparejar otro…")) { _, _ -> try { startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Throwable) {} }
+            .setNegativeButton(tr("Cancelar"), null).show()
+        return false
     }
 
     private fun pickPlan() {

@@ -79,6 +79,7 @@ enum class ConnectChoice(val label: String, val platform: Platform, val arsdkMod
     SC2_WIFI("SkyController 2 · WiFi (experimental)", Platform.BLUEGRASS_SEQUOIA, DroneLink.Mode.SKYCONTROLLER2_WIFI),
     ANAFI("ANAFI Thermal / 4K / USA · SkyController 3 o WiFi", Platform.ANAFI, null),
     ARDUPILOT_USB("ArduPilot · radio de telemetría USB (57600)", Platform.ARDUPILOT, null),
-    ARDUPILOT_USB_115200("ArduPilot · USB directo / radio a 115200", Platform.ARDUPILOT, null);
+    ARDUPILOT_USB_115200("ArduPilot · USB directo / radio a 115200", Platform.ARDUPILOT, null),
+    ARDUPILOT_BT("ArduPilot · Bluetooth (mando Skydroid T10/H12, HC-05…)", Platform.ARDUPILOT, null);
     override fun toString() = label
 }

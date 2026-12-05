@@ -3,6 +3,8 @@ package com.racoonair.mapper
 /** Estado de la app que sobrevive a la recreación de pantallas (el enlace con el dron NO se corta). */
 object Session {
     var link: Link? = null
+    /** Dirección del dispositivo Bluetooth emparejado elegido para la telemetría MAVLink (ArduPilot). */
+    @Volatile var btAddress: String? = null
     var plan: FlightPlan? = null
     var planName = ""
     var planUploaded = false

@@ -1091,5 +1091,13 @@
  "📷 Controladora": "📷 Contrôleur",
  "🛬 Despega en la casa · aterriza en vertical en el punto marcado": "🛬 Décolle au départ · se pose à la verticale au point marqué",
  "🛬 Despega y aterriza en vertical en la casa": "🛬 Décolle et se pose à la verticale au départ",
- "🛬 Toma VTOL": "🛬 Poser VTOL"
+ "🛬 Toma VTOL": "🛬 Poser VTOL",
+ "Este móvil no tiene Bluetooth.": "Ce téléphone n'a pas de Bluetooth.",
+ "Activa el Bluetooth y vuelve a pulsar Conectar.": "Activez le Bluetooth et appuyez à nouveau sur Connecter.",
+ "Bluetooth: %1$s": "Bluetooth: %1$s",
+ "Bluetooth": "Bluetooth",
+ "No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar.": "Aucun appareil appairé. Appairez d'abord la radiocommande (ou le module Bluetooth) dans Paramètres → Bluetooth ; le code est souvent 1234 ou 0000. Puis appuyez à nouveau sur Connecter.",
+ "Abrir ajustes": "Ouvrir les paramètres",
+ "¿Por cuál llega la telemetría?": "Par lequel arrive la télémétrie ?",
+ "Emparejar otro…": "Appairer un autre…"
 }

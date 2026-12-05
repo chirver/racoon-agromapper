@@ -1091,5 +1091,13 @@
  "📷 Controladora": "📷 Controllore",
  "🛬 Despega en la casa · aterriza en vertical en el punto marcado": "🛬 Decolla a casa · atterra in verticale nel punto segnato",
  "🛬 Despega y aterriza en vertical en la casa": "🛬 Decolla e atterra in verticale a casa",
- "🛬 Toma VTOL": "🛬 Atterraggio VTOL"
+ "🛬 Toma VTOL": "🛬 Atterraggio VTOL",
+ "Este móvil no tiene Bluetooth.": "Questo telefono non ha il Bluetooth.",
+ "Activa el Bluetooth y vuelve a pulsar Conectar.": "Attiva il Bluetooth e premi di nuovo Connetti.",
+ "Bluetooth: %1$s": "Bluetooth: %1$s",
+ "Bluetooth": "Bluetooth",
+ "No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar.": "Nessun dispositivo associato. Associa prima il radiocomando (o il modulo Bluetooth) in Impostazioni → Bluetooth; il PIN di solito è 1234 o 0000. Poi premi di nuovo Connetti.",
+ "Abrir ajustes": "Apri impostazioni",
+ "¿Por cuál llega la telemetría?": "Da quale arriva la telemetria?",
+ "Emparejar otro…": "Associa un altro…"
 }

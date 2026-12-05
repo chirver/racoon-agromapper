@@ -1091,5 +1091,13 @@
  "📷 Controladora": "📷 Controller",
  "🛬 Despega en la casa · aterriza en vertical en el punto marcado": "🛬 Takes off at home · lands vertically at the marked point",
  "🛬 Despega y aterriza en vertical en la casa": "🛬 Takes off and lands vertically at home",
- "🛬 Toma VTOL": "🛬 VTOL landing"
+ "🛬 Toma VTOL": "🛬 VTOL landing",
+ "Este móvil no tiene Bluetooth.": "This phone has no Bluetooth.",
+ "Activa el Bluetooth y vuelve a pulsar Conectar.": "Turn Bluetooth on and press Connect again.",
+ "Bluetooth: %1$s": "Bluetooth: %1$s",
+ "Bluetooth": "Bluetooth",
+ "No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar.": "No paired devices. First pair the transmitter (or Bluetooth module) in Settings → Bluetooth; the PIN is usually 1234 or 0000. Then press Connect again.",
+ "Abrir ajustes": "Open settings",
+ "¿Por cuál llega la telemetría?": "Which one carries the telemetry?",
+ "Emparejar otro…": "Pair another…"
 }
