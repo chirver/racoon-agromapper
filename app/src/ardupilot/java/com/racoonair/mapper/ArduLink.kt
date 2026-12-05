@@ -95,7 +95,10 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         val dev = try { bt.getRemoteDevice(addr) } catch (t: Throwable) { log("Bluetooth: dirección no válida."); return }
         modeName = "ArduPilot Bluetooth"
         connecting = true; telemetry.connection = "conectando…"; changed()
-        log("Bluetooth: conectando con ${dev.name ?: addr}…")
+        val type = try { dev.type } catch (_: Throwable) { 0 }
+        log("Bluetooth: conectando con ${dev.name ?: addr} (tipo ${arrayOf("desconocido", "clásico", "BLE", "dual").getOrElse(type) { "$type" }})…")
+        // Solo BLE (muchos mandos y módulos modernos): GATT con característica tipo UART.
+        if (type == android.bluetooth.BluetoothDevice.DEVICE_TYPE_LE) { connectBle(dev); return }
         Thread {
             var sock: android.bluetooth.BluetoothSocket? = null
             try {
@@ -129,12 +132,127 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
                 try { sock?.close() } catch (_: Throwable) {}
                 main.post {
                     if (btSocket == null) {
-                        connecting = false; telemetry.connection = "desconectado"; changed()
-                        log("⛔ Bluetooth: no conecta (${t.message ?: t.javaClass.simpleName}). ¿Mando encendido y emparejado? ¿Otra app (HEQ Fly, Mission Planner) lo está usando?")
+                        log("Bluetooth clásico (SPP) no conecta: ${t.message ?: t.javaClass.simpleName}. Pruebo Bluetooth LE…")
+                        if (connecting) connectBle(dev)
                     } else lostLink("Bluetooth: ${t.message}")
                 }
             }
         }.start()
+    }
+
+    // ---------------------------------------------------------------- Bluetooth LE (GATT tipo UART)
+
+    @Volatile private var gatt: android.bluetooth.BluetoothGatt? = null
+    @Volatile private var bleUp = false
+    private var bleWrite: android.bluetooth.BluetoothGattCharacteristic? = null
+    private val bleQueue = java.util.ArrayDeque<ByteArray>()
+    private var bleBusy = false
+    @Volatile private var bleMtu = 23
+    private val CCCD = java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    /** Servicios UART conocidos: Nordic NUS, HM-10/JDY (FFE0), FFF0, Microchip/ISSC. */
+    private val UART_SERVICES = listOf("6e400001-b5a3-f393-e0a9-e50e24dcca9e", "0000ffe0-0000-1000-8000-00805f9b34fb",
+        "0000fff0-0000-1000-8000-00805f9b34fb", "49535343-fe7d-4ae5-8fa9-9fafd205e455")
+    private val STD_SERVICES = setOf("00001800", "00001801", "0000180a", "0000180f", "0000180d")
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun connectBle(dev: android.bluetooth.BluetoothDevice) {
+        bleUp = false; bleMtu = 23; synchronized(bleQueue) { bleQueue.clear(); bleBusy = false }
+        val cb = object : android.bluetooth.BluetoothGattCallback() {
+            override fun onConnectionStateChange(g: android.bluetooth.BluetoothGatt, status: Int, state: Int) {
+                if (state == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
+                    main.post { log("BLE conectado. Buscando el servicio de datos…") }
+                    if (!g.requestMtu(247)) g.discoverServices()
+                } else if (state == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
+                    try { g.close() } catch (_: Throwable) {}
+                    main.post {
+                        if (bleUp) lostLink("BLE desconectado (estado $status)")
+                        else if (connecting) {
+                            gatt = null; connecting = false; telemetry.connection = "desconectado"; changed()
+                            log("⛔ Bluetooth: no conecta ni por SPP ni por BLE (estado $status). ¿Mando encendido? ¿HEQ View u otra app cerrada del todo? Prueba a apagar y encender el Bluetooth del móvil.")
+                        }
+                    }
+                }
+            }
+            override fun onMtuChanged(g: android.bluetooth.BluetoothGatt, mtu: Int, status: Int) {
+                if (status == android.bluetooth.BluetoothGatt.GATT_SUCCESS) bleMtu = mtu
+                g.discoverServices()
+            }
+            override fun onServicesDiscovered(g: android.bluetooth.BluetoothGatt, status: Int) {
+                val NOTIFY = android.bluetooth.BluetoothGattCharacteristic.PROPERTY_NOTIFY or android.bluetooth.BluetoothGattCharacteristic.PROPERTY_INDICATE
+                val WRITE = android.bluetooth.BluetoothGattCharacteristic.PROPERTY_WRITE or android.bluetooth.BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
+                val svcs = g.services ?: emptyList()
+                val listing = svcs.joinToString(" ") { sv -> sv.uuid.toString().take(8) + "[" + sv.characteristics.joinToString(",") { c -> c.uuid.toString().take(8) + ":" + Integer.toHexString(c.properties) } + "]" }
+                main.post { log("BLE servicios: $listing") }
+                val ordered = svcs.sortedBy { sv -> val i = UART_SERVICES.indexOf(sv.uuid.toString().lowercase()); if (i >= 0) i else 100 }
+                    .filter { sv -> sv.uuid.toString().lowercase().take(8) !in STD_SERVICES }
+                var rxC: android.bluetooth.BluetoothGattCharacteristic? = null
+                var txC: android.bluetooth.BluetoothGattCharacteristic? = null
+                for (sv in ordered) {
+                    val n = sv.characteristics.firstOrNull { it.properties and NOTIFY != 0 }
+                    val w = sv.characteristics.firstOrNull { it.properties and WRITE != 0 }
+                    if (n != null && w != null) { rxC = n; txC = w; break }
+                }
+                if (rxC == null || txC == null) {
+                    main.post { log("⛔ BLE: no encuentro un canal de datos (notificar + escribir). Mándame el Diagnóstico con la lista de servicios de arriba."); g.disconnect() }
+                    return
+                }
+                bleWrite = txC
+                txC.writeType = if (txC.properties and android.bluetooth.BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
+                    android.bluetooth.BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else android.bluetooth.BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                g.setCharacteristicNotification(rxC, true)
+                val d = rxC.getDescriptor(CCCD)
+                val ind = rxC.properties and android.bluetooth.BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
+                main.post { log("BLE: datos por ${rxC.uuid.toString().take(8)} → ${txC.uuid.toString().take(8)} (MTU $bleMtu)") }
+                if (d != null) {
+                    d.value = if (ind) android.bluetooth.BluetoothGattDescriptor.ENABLE_INDICATION_VALUE else android.bluetooth.BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    if (!g.writeDescriptor(d)) bleReady(g)
+                } else bleReady(g)
+            }
+            override fun onDescriptorWrite(g: android.bluetooth.BluetoothGatt, d: android.bluetooth.BluetoothGattDescriptor, status: Int) { bleReady(g) }
+            private val parser = MavParser { m -> main.post { onMessage(m) } }
+            @Deprecated("API < 33") override fun onCharacteristicChanged(g: android.bluetooth.BluetoothGatt, c: android.bluetooth.BluetoothGattCharacteristic) {
+                val v = c.value ?: return
+                rxBytes += v.size; parser.feed(v)
+            }
+            override fun onCharacteristicWrite(g: android.bluetooth.BluetoothGatt, c: android.bluetooth.BluetoothGattCharacteristic, status: Int) {
+                synchronized(bleQueue) { bleBusy = false }; blePump()
+            }
+        }
+        main.post {
+            gatt = if (Build.VERSION.SDK_INT >= 23) dev.connectGatt(ctx, false, cb, android.bluetooth.BluetoothDevice.TRANSPORT_LE)
+                   else dev.connectGatt(ctx, false, cb)
+            // Si en 15 s no hay canal, se da por fallido.
+            main.postDelayed({
+                if (connecting && !bleUp && gatt != null) {
+                    log("⛔ BLE: sin respuesta en 15 s.")
+                    try { gatt?.disconnect(); gatt?.close() } catch (_: Throwable) {}
+                    gatt = null; connecting = false; telemetry.connection = "desconectado"; changed()
+                }
+            }, 15_000)
+        }
+    }
+
+    private fun bleReady(g: android.bluetooth.BluetoothGatt) {
+        if (bleUp) return
+        bleUp = true
+        tx = { b -> synchronized(bleQueue) { var i = 0; val n = maxOf(20, bleMtu - 3)
+                while (i < b.size) { bleQueue.add(b.copyOfRange(i, minOf(b.size, i + n))); i += n } }; blePump() }
+        main.post { log("BLE listo. Esperando a la controladora (HEARTBEAT)…"); telemetry.connection = "esperando HEARTBEAT"; changed(); startTimers() }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun blePump() {
+        val g = gatt ?: return; val c = bleWrite ?: return
+        val chunk = synchronized(bleQueue) {
+            if (bleBusy || bleQueue.isEmpty()) return
+            bleBusy = true; bleQueue.poll()
+        } ?: return
+        c.value = chunk
+        if (!g.writeCharacteristic(c)) {
+            // Otra operación GATT en curso: reintentar el mismo trozo en un momento (sin perder bytes del MAVLink).
+            synchronized(bleQueue) { bleBusy = false; if (bleQueue.size > 400) bleQueue.clear() else bleQueue.addFirst(chunk) }
+            main.postDelayed({ blePump() }, 15)
+        }
     }
 
     private fun connectUsb(choice: ConnectChoice) {
@@ -224,6 +342,9 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         tx = null
         try { btSocket?.close() } catch (_: Throwable) {}
         btSocket = null
+        bleUp = false
+        try { gatt?.disconnect(); gatt?.close() } catch (_: Throwable) {}
+        gatt = null
         try { ioMgr?.stop() } catch (_: Throwable) {}
         ioMgr = null
         try { port?.close() } catch (_: Throwable) {}
