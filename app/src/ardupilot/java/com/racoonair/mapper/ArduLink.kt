@@ -122,7 +122,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
                 while (true) {
                     val n = ins.read(buf)
                     if (n < 0) break
-                    if (n > 0) parser.feed(buf.copyOf(n))
+                    if (n > 0) { rxBytes += n; parser.feed(buf.copyOf(n)) }
                 }
                 main.post { lostLink("Bluetooth cerrado") }
             } catch (t: Throwable) {
@@ -186,7 +186,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
             tx = { b -> p.write(b, 500) }
             val parser = MavParser { m -> main.post { onMessage(m) } }
             ioMgr = SerialInputOutputManager(p, object : SerialInputOutputManager.Listener {
-                override fun onNewData(data: ByteArray) { parser.feed(data) }
+                override fun onNewData(data: ByteArray) { rxBytes += data.size; parser.feed(data) }
                 override fun onRunError(e: Exception) { main.post { lostLink("USB: ${e.message}") } }
             }).also { it.start() }
             log("Puerto abierto. Esperando a la controladora (HEARTBEAT)…")
@@ -254,12 +254,20 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
                 isConnected = false; telemetry.connected = false; telemetry.droneLinked = false
                 telemetry.connection = "sin señal del dron"; log("⚠ Sin HEARTBEAT del dron desde hace 5 s."); changed()
             }
+            if (!isConnected && lastHb == 0L && openedAt > 0 && now - openedAt > 10_000 && !warnedNoHb) {
+                warnedNoHb = true
+                log(if (rxBytes == 0L) "⚠ El enlace está abierto pero no llega NADA. ¿Dron encendido y enlazado con el mando? ¿La salida MAVLink del mando está activada?"
+                    else "⚠ Llegan datos ($rxBytes bytes) pero ningún HEARTBEAT MAVLink: velocidad o protocolo distintos (¿el puerto de la controladora está en MAVLink, SERIALx_PROTOCOL = 2?).")
+            }
             prearmMsgs.entries.removeAll { now - it.value > 15_000 }
             main.postDelayed(this, 1000)
         }
     }
 
-    private fun startTimers() { main.removeCallbacks(tick); main.post(tick) }
+    @Volatile private var rxBytes = 0L
+    @Volatile private var openedAt = 0L
+    private var warnedNoHb = false
+    private fun startTimers() { rxBytes = 0; openedAt = System.currentTimeMillis(); warnedNoHb = false; main.removeCallbacks(tick); main.post(tick) }
     private fun stopTimers() { main.removeCallbacks(tick); main.removeCallbacks(uploadTimeout) }
 
     private fun requestStreams() {
@@ -690,7 +698,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         t.planState = "—"; t.planStateRaw = -1; t.planPlaying = false; t.planError = ""; t.missionItem = -1
         t.magnetoCalibrationRequired = null; t.planAvailable = null; t.components.clear(); t.sensors.clear(); t.extraAlerts.clear()
         t.navigateHome = "—"; t.productName = ""; t.droneModel = 0
-        tSys = 0; vehicleType = -1; customMode = -1; armed = false; landedState = 0; gpsFixType = 0; ekfFlags = -1; prearmOk = null
+        tSys = 0; lastHb = 0L; openedAt = 0L; vehicleType = -1; customMode = -1; armed = false; landedState = 0; gpsFixType = 0; ekfFlags = -1; prearmOk = null
         prearmMsgs.clear(); params.clear(); missionUploaded = false; pausedByApp = false
     }
 

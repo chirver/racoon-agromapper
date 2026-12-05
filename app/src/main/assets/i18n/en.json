@@ -1099,5 +1099,11 @@
  "No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar.": "No paired devices. First pair the transmitter (or Bluetooth module) in Settings → Bluetooth; the PIN is usually 1234 or 0000. Then press Connect again.",
  "Abrir ajustes": "Open settings",
  "¿Por cuál llega la telemetría?": "Which one carries the telemetry?",
- "Emparejar otro…": "Pair another…"
+ "Emparejar otro…": "Pair another…",
+ " · emparejado": " · paired",
+ " · cercano": " · nearby",
+ "Bluetooth: buscando dispositivos cercanos…": "Bluetooth: searching for nearby devices…",
+ "Bluetooth: sin permiso de ubicación solo veo los emparejados. Acéptalo y vuelve a pulsar Conectar para buscar.": "Bluetooth: without location permission I only see paired devices. Allow it and press Connect again to search.",
+ "Bluetooth: elegido %1$s (%2$s)": "Bluetooth: chose %1$s (%2$s)",
+ "Ajustes Bluetooth": "Bluetooth settings"
 }

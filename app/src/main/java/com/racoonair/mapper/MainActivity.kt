@@ -1249,38 +1249,76 @@ class MainActivity : Activity(), DroneLink.Listener {
     }
 
     /**
-     * Telemetría por Bluetooth (mandos Skydroid T10/H12 del Swan K1, módulos HC-05…): elegir entre los
-     * dispositivos ya emparejados en Ajustes. Devuelve true si ya hay uno elegido y se puede conectar.
+     * Telemetría por Bluetooth (mandos Skydroid T10/H12 del Swan K1, módulos HC-05…). Como HEQ View: lista los
+     * emparejados y busca los cercanos (el T10 aparece como «T10-xxx»); al elegir uno sin emparejar, Android
+     * pide la clave al conectar. Devuelve true solo cuando ya hay uno elegido en esta pulsación.
      */
+    private var btChosenNow = false
+
     @android.annotation.SuppressLint("MissingPermission")
     private fun pickBluetooth(): Boolean {
+        if (btChosenNow && Session.btAddress != null) { btChosenNow = false; return true }
         val bt = try { android.bluetooth.BluetoothAdapter.getDefaultAdapter() } catch (_: Throwable) { null }
         if (bt == null) { onLog(tr("Este móvil no tiene Bluetooth.")); return false }
         if (!bt.isEnabled) {
+            onLog(tr("Activa el Bluetooth y vuelve a pulsar Conectar."))
             Toast.makeText(this, tr("Activa el Bluetooth y vuelve a pulsar Conectar."), Toast.LENGTH_LONG).show()
-            try { startActivity(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Throwable) {}
+            try { startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Throwable) {}
             return false
         }
-        val bonded = try { bt.bondedDevices.toList() } catch (t: Throwable) { onLog(trf("Bluetooth: %1\$s", t.message)); return false }
-        val saved = prefs.getString("bt_addr", null)
-        if (Session.btAddress == null && saved != null && bonded.any { it.address == saved }) Session.btAddress = saved
-        if (Session.btAddress != null && bonded.any { it.address == Session.btAddress }) return true
-        if (bonded.isEmpty()) {
-            AlertDialog.Builder(this).setTitle(tr("Bluetooth"))
-                .setMessage(tr("No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar."))
-                .setPositiveButton(tr("Abrir ajustes")) { _, _ -> try { startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Throwable) {} }
-                .setNegativeButton(tr("Cerrar"), null).show()
-            return false
+        // Buscar dispositivos cercanos necesita el permiso de ubicación (Android ≤ 11 y apps como esta).
+        val canScan = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!canScan) requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 78)
+
+        val devices = ArrayList<android.bluetooth.BluetoothDevice>()
+        val labels = ArrayList<String>()
+        fun label(d: android.bluetooth.BluetoothDevice): String {
+            val n = try { d.name } catch (_: Throwable) { null } ?: "?"
+            val paired = try { d.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED } catch (_: Throwable) { false }
+            val last = d.address == prefs.getString("bt_addr", null)
+            return (if (last) "★ " else "") + n + "\n" + d.address + (if (paired) tr(" · emparejado") else tr(" · cercano"))
         }
-        val names = bonded.map { (it.name ?: "?") + "  ·  " + it.address }.toTypedArray()
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        fun add(d: android.bluetooth.BluetoothDevice) {
+            if (devices.any { it.address == d.address }) return
+            // Primero el último usado y los que parecen mandos (T10, H12, Skydroid, HC-0x).
+            val n = (try { d.name } catch (_: Throwable) { null } ?: "").uppercase()
+            val likely = d.address == prefs.getString("bt_addr", null) || listOf("T10", "T12", "H12", "SKYDROID", "HC-0", "HEQ").any { n.contains(it) }
+            val at = if (likely) 0 else devices.size
+            devices.add(at, d); labels.add(at, label(d)); adapter.notifyDataSetChanged()
+        }
+        try { bt.bondedDevices.forEach { add(it) } } catch (t: Throwable) { onLog(trf("Bluetooth: %1\$s", t.message)) }
+
+        val rx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: Intent) {
+                if (i.action == android.bluetooth.BluetoothDevice.ACTION_FOUND) {
+                    @Suppress("DEPRECATION")
+                    val d = i.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE) ?: return
+                    if ((try { d.name } catch (_: Throwable) { null }).isNullOrBlank()) return
+                    add(d)
+                }
+            }
+        }
+        val filter = android.content.IntentFilter(android.bluetooth.BluetoothDevice.ACTION_FOUND)
+        var scanning = false
+        if (canScan) try { registerReceiver(rx, filter); scanning = bt.startDiscovery() } catch (t: Throwable) { onLog(trf("Bluetooth: %1\$s", t.message)) }
+        onLog(if (scanning) tr("Bluetooth: buscando dispositivos cercanos…") else tr("Bluetooth: sin permiso de ubicación solo veo los emparejados. Acéptalo y vuelve a pulsar Conectar para buscar."))
+
+        fun stop() { try { bt.cancelDiscovery() } catch (_: Throwable) {}; try { unregisterReceiver(rx) } catch (_: Throwable) {} }
         AlertDialog.Builder(this).setTitle(tr("¿Por cuál llega la telemetría?"))
-            .setItems(names) { _, w ->
-                Session.btAddress = bonded[w].address
-                prefs.edit().putString("bt_addr", bonded[w].address).apply()
+            .setAdapter(adapter) { _, w ->
+                stop()
+                val d = devices[w]
+                Session.btAddress = d.address
+                prefs.edit().putString("bt_addr", d.address).apply()
+                onLog(trf("Bluetooth: elegido %1\$s (%2\$s)", (try { d.name } catch (_: Throwable) { null }) ?: "?", d.address))
+                btChosenNow = true
                 onConnectClicked()
             }
-            .setNeutralButton(tr("Emparejar otro…")) { _, _ -> try { startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Throwable) {} }
-            .setNegativeButton(tr("Cancelar"), null).show()
+            .setNeutralButton(tr("Ajustes Bluetooth")) { _, _ -> stop(); try { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Throwable) {} }
+            .setNegativeButton(tr("Cancelar")) { _, _ -> stop() }
+            .setOnCancelListener { stop() }
+            .show()
         return false
     }
 

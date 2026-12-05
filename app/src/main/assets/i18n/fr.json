@@ -1099,5 +1099,11 @@
  "No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar.": "Aucun appareil appairé. Appairez d'abord la radiocommande (ou le module Bluetooth) dans Paramètres → Bluetooth ; le code est souvent 1234 ou 0000. Puis appuyez à nouveau sur Connecter.",
  "Abrir ajustes": "Ouvrir les paramètres",
  "¿Por cuál llega la telemetría?": "Par lequel arrive la télémétrie ?",
- "Emparejar otro…": "Appairer un autre…"
+ "Emparejar otro…": "Appairer un autre…",
+ " · emparejado": " · appairé",
+ " · cercano": " · à proximité",
+ "Bluetooth: buscando dispositivos cercanos…": "Bluetooth : recherche d'appareils à proximité…",
+ "Bluetooth: sin permiso de ubicación solo veo los emparejados. Acéptalo y vuelve a pulsar Conectar para buscar.": "Bluetooth : sans l'autorisation de localisation je ne vois que les appareils appairés. Acceptez-la et appuyez à nouveau sur Connecter pour chercher.",
+ "Bluetooth: elegido %1$s (%2$s)": "Bluetooth : choisi %1$s (%2$s)",
+ "Ajustes Bluetooth": "Paramètres Bluetooth"
 }

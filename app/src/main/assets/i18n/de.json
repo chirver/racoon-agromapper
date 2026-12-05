@@ -1099,5 +1099,11 @@
  "No hay ningún dispositivo emparejado. Empareja antes el mando (o el módulo Bluetooth) en Ajustes → Bluetooth; la clave suele ser 1234 o 0000. Luego vuelve a pulsar Conectar.": "Kein gekoppeltes Gerät. Zuerst die Fernsteuerung (oder das Bluetooth-Modul) unter Einstellungen → Bluetooth koppeln; die PIN ist meist 1234 oder 0000. Dann erneut Verbinden drücken.",
  "Abrir ajustes": "Einstellungen öffnen",
  "¿Por cuál llega la telemetría?": "Über welches kommt die Telemetrie?",
- "Emparejar otro…": "Weiteres koppeln…"
+ "Emparejar otro…": "Weiteres koppeln…",
+ " · emparejado": " · gekoppelt",
+ " · cercano": " · in der Nähe",
+ "Bluetooth: buscando dispositivos cercanos…": "Bluetooth: suche Geräte in der Nähe…",
+ "Bluetooth: sin permiso de ubicación solo veo los emparejados. Acéptalo y vuelve a pulsar Conectar para buscar.": "Bluetooth: ohne Standortberechtigung sehe ich nur gekoppelte Geräte. Erlauben und erneut Verbinden drücken, um zu suchen.",
+ "Bluetooth: elegido %1$s (%2$s)": "Bluetooth: gewählt %1$s (%2$s)",
+ "Ajustes Bluetooth": "Bluetooth-Einstellungen"
 }
