@@ -1266,6 +1266,18 @@ class MainActivity : Activity(), DroneLink.Listener {
             try { startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Throwable) {}
             return false
         }
+        // Android 12+: permisos de «Dispositivos cercanos» si el sistema los exige a esta app.
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val need = arrayOf("android.permission.BLUETOOTH_CONNECT", "android.permission.BLUETOOTH_SCAN")
+                .filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+            if (need.isNotEmpty()) {
+                val probe = try { bt.bondedDevices; true } catch (_: SecurityException) { false }
+                if (!probe) {
+                    onLog(tr("Bluetooth: acepta el permiso de «Dispositivos cercanos» y vuelve a pulsar Conectar."))
+                    requestPermissions(need.toTypedArray(), 79); return false
+                }
+            }
+        }
         // Buscar dispositivos cercanos necesita el permiso de ubicación (Android ≤ 11 y apps como esta).
         val canScan = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (!canScan) requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 78)

@@ -1105,5 +1105,6 @@
  "Bluetooth: buscando dispositivos cercanos…": "Bluetooth: suche Geräte in der Nähe…",
  "Bluetooth: sin permiso de ubicación solo veo los emparejados. Acéptalo y vuelve a pulsar Conectar para buscar.": "Bluetooth: ohne Standortberechtigung sehe ich nur gekoppelte Geräte. Erlauben und erneut Verbinden drücken, um zu suchen.",
  "Bluetooth: elegido %1$s (%2$s)": "Bluetooth: gewählt %1$s (%2$s)",
- "Ajustes Bluetooth": "Bluetooth-Einstellungen"
+ "Ajustes Bluetooth": "Bluetooth-Einstellungen",
+ "Bluetooth: acepta el permiso de «Dispositivos cercanos» y vuelve a pulsar Conectar.": "Bluetooth: Berechtigung «Geräte in der Nähe» erlauben und erneut Verbinden drücken."
 }

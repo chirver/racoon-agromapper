@@ -1105,5 +1105,6 @@
  "Bluetooth: buscando dispositivos cercanos…": "Bluetooth: searching for nearby devices…",
  "Bluetooth: sin permiso de ubicación solo veo los emparejados. Acéptalo y vuelve a pulsar Conectar para buscar.": "Bluetooth: without location permission I only see paired devices. Allow it and press Connect again to search.",
  "Bluetooth: elegido %1$s (%2$s)": "Bluetooth: chose %1$s (%2$s)",
- "Ajustes Bluetooth": "Bluetooth settings"
+ "Ajustes Bluetooth": "Bluetooth settings",
+ "Bluetooth: acepta el permiso de «Dispositivos cercanos» y vuelve a pulsar Conectar.": "Bluetooth: allow the «Nearby devices» permission and press Connect again."
 }

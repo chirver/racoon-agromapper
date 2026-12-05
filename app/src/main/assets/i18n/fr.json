@@ -1105,5 +1105,6 @@
  "Bluetooth: buscando dispositivos cercanos…": "Bluetooth : recherche d'appareils à proximité…",
  "Bluetooth: sin permiso de ubicación solo veo los emparejados. Acéptalo y vuelve a pulsar Conectar para buscar.": "Bluetooth : sans l'autorisation de localisation je ne vois que les appareils appairés. Acceptez-la et appuyez à nouveau sur Connecter pour chercher.",
  "Bluetooth: elegido %1$s (%2$s)": "Bluetooth : choisi %1$s (%2$s)",
- "Ajustes Bluetooth": "Paramètres Bluetooth"
+ "Ajustes Bluetooth": "Paramètres Bluetooth",
+ "Bluetooth: acepta el permiso de «Dispositivos cercanos» y vuelve a pulsar Conectar.": "Bluetooth : acceptez l'autorisation «Appareils à proximité» et appuyez à nouveau sur Connecter."
 }
