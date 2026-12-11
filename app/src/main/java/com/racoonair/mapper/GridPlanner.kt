@@ -107,7 +107,7 @@ data class FixedWing(
         val DISCO = Profile("DISCO", 12.5, 40.0, 60.0, 50.0, 31.0, false)
         val PLANE = Profile("PLANE", 15.0, 50.0, 70.0, 50.0, 25.0, false, minSpeed = 12.0)
         /** Swan K1: 10–25 m/s, ~60 min en avión y ~15 min en vuelo estacionario (fabricante). */
-        val SWAN = Profile("SWAN", 17.0, 60.0, 90.0, 50.0, 40.0, true, minSpeed = 13.0)
+        val SWAN = Profile("SWAN", 17.0, 55.0, 90.0, 50.0, 40.0, true, minSpeed = 13.0)
         /** El que usa el planificador ahora (lo fija la pantalla del planificador según el modo elegido). */
         @Volatile var profile: Profile = DISCO
         /** El avión tal como lo configura el piloto; [profile] es el de este plan (puede ir más despacio). */
