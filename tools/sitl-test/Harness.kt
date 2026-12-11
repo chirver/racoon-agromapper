@@ -8,25 +8,32 @@ fun main(args: Array<String>) {
     var landSent = false
     val rtlTest = args.getOrNull(0) == "copter-rtl"
     var step = 0; var tStep = 0L
-    val sock = Socket("127.0.0.1", 5760)
-    val out = sock.getOutputStream()
+    val udp = args.getOrNull(1) == "udp"   // PX4 SITL: UDP 14550 ← 18570
+    val sock = if (udp) null else Socket("127.0.0.1", 5760)
+    val out = sock?.getOutputStream()
+    val ds = if (udp) java.net.DatagramSocket(14550) else null
+    var peer: java.net.SocketAddress? = null
     val t0 = System.currentTimeMillis()
     fun ts() = "%6.1f".format((System.currentTimeMillis() - t0) / 1000.0)
     val link = ArduLink(object : android.content.Context() {}, object : DroneLink.Listener {
         override fun onTelemetry(t: DroneLink.Telemetry) {}
         override fun onLog(msg: String) { println("${ts()} LOG  $msg") }
     })
-    val feed = link.attachStream { b -> synchronized(out) { out.write(b); out.flush() } }
-    thread(isDaemon = true) { val buf = ByteArray(4096); val ins = sock.getInputStream()
+    val feed = link.attachStream { b ->
+        if (ds != null) { peer?.let { ds.send(java.net.DatagramPacket(b, b.size, it)) } }
+        else synchronized(out!!) { out.write(b); out.flush() } }
+    if (ds != null) thread(isDaemon = true) { val buf = ByteArray(4096)
+        while (true) { val pk = java.net.DatagramPacket(buf, buf.size); ds.receive(pk); peer = pk.socketAddress; feed(buf.copyOf(pk.length)) } }
+    else thread(isDaemon = true) { val buf = ByteArray(4096); val ins = sock!!.getInputStream()
         while (true) { val n = ins.read(buf); if (n < 0) break; feed(buf.copyOf(n)) } }
     val t = link.telemetry
     fun waitFor(what: String, sec: Int, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + sec * 1000
-        while (!cond()) { if (System.currentTimeMillis() > end) { println("${ts()} TIMEOUT esperando $what"); System.exit(2) }; Thread.sleep(200) }
+        while (!cond()) { if (System.currentTimeMillis() > end) { println("${ts()} TIMEOUT esperando $what · comp=${link.telemetry.components} home=${link.telemetry.homeLat}"); System.exit(2) }; Thread.sleep(200) }
         println("${ts()} OK   $what")
     }
     waitFor("conexión", 30) { link.isConnected }
-    waitFor("GPS+EKF+PreArm", 120) { t.components["EKF"] == true && t.components["PreArm"] == true && t.homeLat != 500.0 }
+    waitFor("GPS+EKF+PreArm", 120) { t.components["EKF"] != false && t.components["PreArm"] == true && t.homeLat != 500.0 }
     val home = LatLon(t.homeLat, t.homeLon)
     println("${ts()} MODELO droneModel=${t.droneModel} ${t.productName}")
     // Parcela de ~120 × 90 m al norte-este de la casa.

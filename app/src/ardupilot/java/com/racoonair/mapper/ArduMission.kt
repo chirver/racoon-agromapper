@@ -54,6 +54,29 @@ object ArduMission {
         Item(F_MISSION, cmd, p1, p2, p3, p4, 0, 0, z.toFloat())
 
     /**
+     * PX4 (el HEQ Swan K1 lleva PX4): la misión no lleva la casa en el ítem 0 (PX4 lo volaría como un punto más), y
+     * los despegues sin posición se sitúan: NAV_TAKEOFF en la casa y NAV_VTOL_TAKEOFF hacia el primer punto, que es
+     * hacia donde PX4 hace la transición (con lat/lon 0 lo rechaza: «Distance between waypoints too far»).
+     */
+    fun forPx4(r: Result, home: LatLon): Result {
+        val items = r.items.drop(1).toMutableList()
+        val map = r.seqToItem.drop(1)
+        for ((i, it) in items.withIndex()) {
+            if (it.command !in LOCATION_CMDS || it.x != 0 || it.y != 0) continue
+            when (it.command) {
+                NAV_VTOL_TAKEOFF -> {
+                    val next = items.drop(i + 1).firstOrNull { n -> n.command in LOCATION_CMDS && (n.x != 0 || n.y != 0) }
+                    val tgt = next?.let { n -> LatLon(n.x / 1e7, n.y / 1e7) } ?: home
+                    items[i] = it.copy(x = (tgt.lat * 1e7).roundToInt(), y = (tgt.lon * 1e7).roundToInt())
+                }
+                NAV_RTL -> {}
+                else -> items[i] = it.copy(x = (home.lat * 1e7).roundToInt(), y = (home.lon * 1e7).roundToInt())
+            }
+        }
+        return Result(items, map, r.takeoffAlt, r.notes, if (r.landSeq > 0) r.landSeq - 1 else -1)
+    }
+
+    /**
      * [landStart]: insertar DO_LAND_START (ArduPlane solo arma con él si RTL_AUTOLAND ≠ 0).
      */
     fun convert(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean = true, isVtol: Boolean = false): Result {

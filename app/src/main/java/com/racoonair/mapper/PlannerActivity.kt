@@ -733,7 +733,7 @@ class PlannerActivity : Activity(), MapView.Listener {
     /** Mínima segura: la de pérdida que tenga configurada el avión conectado (AIRSPEED_MIN) + 2 m/s, o la elegida / de fábrica. */
     private fun minSpeedFor(base: FixedWing.Profile): Double {
         val l = Session.link
-        val m = l?.param("AIRSPEED_MIN") ?: l?.param("ARSPD_FBW_MIN")
+        val m = l?.param("AIRSPEED_MIN") ?: l?.param("ARSPD_FBW_MIN") ?: l?.param("FW_AIRSPD_MIN")
         val user = prefs.getFloat("fw_${base.id}_minspeed", base.minSpeed.toFloat()).toDouble()
         return if (m != null && m in 5.0..30.0) maxOf(user, m + 2.0) else user
     }
@@ -754,8 +754,9 @@ class PlannerActivity : Activity(), MapView.Listener {
         if (isVtol) { val (v4, ee) = field(tr("Altura de transición (m)"), fmt(pr.vtolAlt), tr("despega y aterriza en vertical hasta aquí")); box.addView(v4); e4 = ee }
         // Con el avión conectado: radio a partir de su crucero y su alabeo máximo (r = v² / (g·tan φ)), con un 30 % de margen.
         val link = Session.link
-        val cr = link?.param("AIRSPEED_CRUISE") ?: link?.param("TRIM_ARSPD_CM")?.div(100.0)
-        val roll = link?.param("ROLL_LIMIT_DEG") ?: link?.param("LIM_ROLL_CD")?.div(100.0)
+        // ArduPilot (AIRSPEED_CRUISE / ROLL_LIMIT_DEG o los antiguos) o PX4 (FW_AIRSPD_TRIM / FW_R_LIM).
+        val cr = link?.param("AIRSPEED_CRUISE") ?: link?.param("TRIM_ARSPD_CM")?.div(100.0) ?: link?.param("FW_AIRSPD_TRIM")
+        val roll = link?.param("ROLL_LIMIT_DEG") ?: link?.param("LIM_ROLL_CD")?.div(100.0) ?: link?.param("FW_R_LIM")
         var suggestion: Pair<Double, Double>? = null
         if (cr != null && cr > 3 && roll != null && roll in 10.0..80.0) {
             val r = 1.3 * cr * cr / (9.81 * Math.tan(Math.toRadians(roll)))

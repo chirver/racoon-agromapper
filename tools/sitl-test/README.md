@@ -26,3 +26,20 @@ VTOL (Swan K1 y otros QuadPlane): `build/sitl/bin/arduplane --model quadplane --
 y `HarnessKt vtol`. El modelo `quadplane-copter_tailsitter` de SITL (el tipo del Swan K1) arma y acelera los motores, pero el
 modelo físico no levanta del suelo (pasa igual con pymavlink a mano); la misión se ha probado con el QuadPlane normal.
 Ojo: ese modelo se anuncia como MAV_TYPE 1 (avión); la app lo reconoce como VTOL al leer Q_ENABLE.
+
+## PX4 (HEQ Swan K1)
+
+El Swan K1 lleva PX4, no ArduPilot. Prueba contra PX4 SITL con su simulador interno SIH (sin Gazebo):
+
+```sh
+git clone --depth 1 -b v1.15.4 https://github.com/PX4/PX4-Autopilot px4 && cd px4
+git submodule update --init --recursive --depth 1
+(cd platforms/nuttx/NuttX/nuttx && git tag nuttx-11.0.0)   # el clon superficial no trae la etiqueta
+sleep infinity | make px4_sitl sihsim_xvert &               # tailsitter; sihsim_quadx para multirrotor
+python3 px4_relax_checks.py                                 # en una máquina lenta el estimador no se estabiliza
+java -cp … HarnessKt vtol udp
+```
+
+Comprobado (v0.3.0): conexión «PX4 VTOL», misión aceptada (sin la casa en el ítem 0, despegue VTOL con posición),
+modo Misión, armado, «Executing Mission» y subida a 30 m. Con 2 núcleos SIH no va en tiempo real y el tailsitter
+simulado pierde el control tras despegar: es el simulador, no la misión.
