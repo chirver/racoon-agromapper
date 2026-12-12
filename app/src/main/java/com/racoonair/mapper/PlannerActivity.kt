@@ -963,7 +963,7 @@ class PlannerActivity : Activity(), MapView.Listener {
         map.vtolLanding = if (isVtol && landStep != 1) (Session.fixedWing.landing ?: home) else null
         result = null
         val p = readParams()
-        if (p == null) { stats.text = tr("Revisa los parámetros (números)."); map.passes = emptyList(); return }
+        if (p == null) { stats.text = tr("Revisa los parámetros (números)."); map.passes = emptyList(); map.turns = emptyList(); return }
         Session.params = p
         if (zone.size < 3 && Session.spec3D.type.is3D && supports3D) {
             stats.text = when (Session.spec3D.type) {
@@ -972,21 +972,21 @@ class PlannerActivity : Activity(), MapView.Listener {
                 MissionType.THERMAL_SCAN -> tr("Inspección térmica: toca las esquinas de la planta solar o de la zona a barrer (mínimo 3).")
                 else -> tr("Doble cuadrícula: toca las esquinas de la zona o manzana (mínimo 3).")
             }
-            map.passes = emptyList(); return
+            map.passes = emptyList(); map.turns = emptyList(); return
         }
         if (isRoute && zone.size < 2) {
             stats.text = tr("Ruta: toca el mapa para marcar los puntos EN ORDEN (mínimo 2). El dron los recorrerá así a la altura del plan.\n") +
                 tr("Pulsación larga sobre un punto = borrarlo.") +
                 (if (isDisco) tr("\nDisco: fija también el lanzamiento y el aterrizaje (🛬), como en los mapas.") else "")
-            map.passes = emptyList(); return
+            map.passes = emptyList(); map.turns = emptyList(); return
         }
         if (zone.size < 3 && !isRoute) {
             stats.text = tr("Toca el mapa para marcar las esquinas de la parcela (mínimo 3).\n") +
                 tr("Pulsación larga sobre un punto = borrarlo. Doble toque = acercar.\n\n") +
                 trf("Huella de la cámara a %1\$s m: %2\$s m · GSD %3\$s cm/px", fmt(p.altitude), "%.0f × %.0f".format(p.camera.footprint(p.altitude).first, p.camera.footprint(p.altitude).second), "%.1f".format(p.camera.gsdCm(p.altitude)))
-            map.passes = emptyList(); return
+            map.passes = emptyList(); map.turns = emptyList(); return
         }
-        if (home == null) { stats.text = if (isDisco) tr("Falta el punto de lanzamiento (botón «Lanzam.»).") else tr("Falta la casa (punto de despegue/aterrizaje)."); map.passes = emptyList(); return }
+        if (home == null) { stats.text = if (isDisco) tr("Falta el punto de lanzamiento (botón «Lanzam.»).") else tr("Falta la casa (punto de despegue/aterrizaje)."); map.passes = emptyList(); map.turns = emptyList(); return }
         try {
             val s3 = Session.spec3D
             val r: PlanResult = when {
@@ -996,6 +996,7 @@ class PlannerActivity : Activity(), MapView.Listener {
             }
             result = r
             map.passes = r.passes
+            map.turns = (r as? GridResult)?.omegas ?: emptyList()
             val w = ArrayList(r.warnings()); val bl = ArrayList(r.blockers())
             ((r as? GridResult)?.fw ?: (r as? RoutePlan)?.fw)?.takeIf { it.landing != null && it.headingSet }?.let { f -> windWarning(f)?.let { w.add(0, it.removePrefix("⛔ ").removePrefix("⚠ ") + tr(" (según la previsión)")) } }
             blockersShown = bl
@@ -1003,7 +1004,7 @@ class PlannerActivity : Activity(), MapView.Listener {
                 (if (w.isEmpty()) "" else "\n⚠ " + w.joinToString("\n⚠ "))
         } catch (e: Exception) {
             stats.text = trf("No se puede generar: %1\$s", e.message)
-            map.passes = emptyList()
+            map.passes = emptyList(); map.turns = emptyList()
         }
     }
 

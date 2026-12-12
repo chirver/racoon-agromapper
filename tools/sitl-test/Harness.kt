@@ -49,12 +49,13 @@ fun main(args: Array<String>) {
     } else if (!plane) {
         GridPlanner.plan(poly, home, GridParams(altitude = 40.0, speed = 8.0, camera = Camera.SEQUOIA_AP)).toMavlink()
     } else {
+        FixedWing.base = FixedWing.PLANE.copy(cruise = 20.0, turnRadius = 60.0, runIn = 90.0, minSpeed = 18.0)
         val fw = FixedWing(landing = p(0.0, -20.0), finalHeading = 180.0)
         GridPlanner.plan(poly, home, GridParams(altitude = 60.0, speed = 14.0, camera = Camera.SEQUOIA_AP, fixedWing = fw)).toMavlink()
     }
     println(txt.lines().take(8).joinToString("\n")); println("…"); println(txt.lines().takeLast(4).joinToString("\n"))
     (GridPlanner.plan(poly, home, GridParams(altitude = 70.0, speed = 17.0, camera = Camera.SEQUOIA_AP, fixedWing = FixedWing(droneCamera = true))) as? PlanResult)?.let {
-        println("BLOQUEOS: " + it.blockers()); println("AVISOS: " + it.warnings().take(3)); println("PERFIL: " + FixedWing.profile) }
+        println("BLOQUEOS: " + it.blockers()); println("AVISOS: " + it.warnings()); println("PERFIL: " + FixedWing.profile) }
     val plan = FlightPlan.parse(txt)
     var up: Boolean? = null
     link.uploadPlan(plan) { up = it }

@@ -74,6 +74,8 @@ class MapView(ctx: Context) : View(ctx) {
     /** Ruta por waypoints: los puntos se unen en orden, sin cerrar ni rellenar. */
     var openPath = false; set(v) { field = v; invalidate() }
     var passes: List<Pair<LatLon, LatLon>> = emptyList(); set(v) { field = v; invalidate() }
+    /** Ala fija: giros en Ω antes de cada pasada (vacío si no hay), en el mismo orden que [passes]. */
+    var turns: List<List<LatLon>> = emptyList(); set(v) { field = v; invalidate() }
     var home: LatLon? = null; set(v) { field = v; invalidate() }
     /** Ala fija: aterrizaje planificado (cono de aproximación, alineación y punto de toma). */
     var landing: FixedWing? = null; set(v) { field = v; invalidate() }
@@ -431,8 +433,9 @@ class MapView(ctx: Context) : View(ctx) {
         }
         // Pasadas
         var prev: FloatArray? = home?.let { toScreen(it) }
-        for (pr in passes) {
+        for ((pi, pr) in passes.withIndex()) {
             val a = toScreen(pr.first); val b = toScreen(pr.second)
+            for (o in turns.getOrElse(pi) { emptyList() }) { val q = toScreen(o); prev?.let { canvas.drawLine(it[0], it[1], q[0], q[1], linkPaint) }; prev = q }
             prev?.let { canvas.drawLine(it[0], it[1], a[0], a[1], linkPaint) }
             canvas.drawLine(a[0], a[1], b[0], b[1], passPaint)
             prev = b

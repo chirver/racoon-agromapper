@@ -204,9 +204,6 @@ class GridResult(
                 if (f.approachAltRel > params.altitude) b.add(trf("La aproximación (%1\$s m) no puede ir más alta que el vuelo (%2\$s m).", "%.0f".format(f.approachAltRel), "%.0f".format(params.altitude)))
                 if (f.approachAltRel < 15.0) b.add(trf("Con ese desnivel la aproximación queda a %1\$s m sobre el lanzamiento: súbela.", "%.0f".format(f.approachAltRel)))
             }
-            val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
-            if (tight > 0 && FixedWing.isDiscoProfile) b.add(trf("%1\$s giro(s) entre pasadas más cerrados de %2\$s m: la Disco podría quedarse dando vueltas. Cambia el rumbo de las pasadas, sube la altura o baja el solape lateral.", tight, (2 * FixedWing.TURN_RADIUS).toInt())+
-                (if (passes.size < 4) tr(" (con tan pocas pasadas no hay orden posible: amplía la zona)") else ""))
             if (params.altitude < FixedWing.MIN_ALT) b.add(minAltMsg())
             if (f.approachAlt !in 15.0..60.0) b.add(tr("Altura de aproximación entre 15 y 60 m."))
             if (f.approachDist !in 120.0..400.0) b.add(tr("Distancia de aproximación entre 120 y 400 m."))
@@ -251,11 +248,25 @@ class GridResult(
         return b
     }
 
+    /** Ala fija: giro en Ω antes de cada pasada que esté más cerca que el diámetro de giro (vacío si no hace falta). */
+    val omegas: List<List<LatLon>> by lazy {
+        if (fw == null) emptyList() else (passes.indices).map { i ->
+            if (i == 0) emptyList() else {
+                val (pa, pb) = passes[i - 1]
+                GridPlanner.omegaTurn(pb, GridPlanner.bearing(pa, pb), passes[i].first, FixedWing.TURN_RADIUS)
+            }
+        }
+    }
+    private val omegaExtra: Double get() = omegas.withIndex().sumOf { (i, o) ->
+        if (o.isEmpty()) 0.0 else GridPlanner.pathLength(passes[i - 1].second, o, passes[i].first) - GridPlanner.distance(passes[i - 1].second, passes[i].first)
+    }
+    val omegaCount get() = omegas.count { it.isNotEmpty() }
+
     /** Tiempo estimado en segundos: subida, tránsitos a 10 m/s, pasadas, giros y aterrizaje. */
     override val estimatedSeconds: Double
         get() = if (fw != null)
             // Ala fija: todo a crucero; cada giro ≈ media vuelta de radio 40 m; final y toma ≈ 60 s.
-            (transitLength + surveyLength + landingLength) / FixedWing.CRUISE +
+            (transitLength + surveyLength + landingLength + omegaExtra) / FixedWing.CRUISE +
                 passes.size * Math.PI * FixedWing.TURN_RADIUS / FixedWing.CRUISE + 60.0 +
                 (if (FixedWing.VTOL) 90.0 else 0.0) // despegue, transiciones y bajada vertical
         else params.altitude / 2.5 + transitLength / GridPlanner.TRANSIT_SPEED +
@@ -306,14 +317,11 @@ class GridResult(
                 val d = GridPlanner.distance(home, ld)
                 if (d > 500) w.add(trf("El punto de toma está a %1\$s m del lanzamiento: ¿lo verás bien?", d.toInt()))
             }
-            // ArduPlane no se queda dando vueltas: si la siguiente pasada está más cerca que su diámetro de giro, hace
-            // un lazo, da el punto por pasado al cruzar su línea de llegada y se reengancha en la entrada recta
-            // (comprobado en SITL). Por eso en ArduPilot es un aviso, no un bloqueo como en la Disco.
             if (!FixedWing.isDiscoProfile && FixedWing.CRUISE < FixedWing.base.cruise - 0.01)
                 w.add(trf("Pasadas a %1\$s m/s (su crucero es %2\$s) para que la cámara llegue a todas las fotos; así los giros son de ~%3\$s m de radio.", fmt1(FixedWing.CRUISE), fmt1(FixedWing.base.cruise), FixedWing.TURN_RADIUS.toInt()))
-            if (!FixedWing.isDiscoProfile) {
-                val tight = (1 until passes.size).count { i -> GridPlanner.distance(passes[i - 1].second, passes[i].first) < 2 * FixedWing.TURN_RADIUS - 1 }
-                if (tight > 0) w.add(trf("%1\$s giro(s) más cerrados que el diámetro de giro (%2\$s m): los hará con un lazo y se enderezará en la entrada recta de %3\$s m. Si ves que entra torcido en las pasadas, sube «Margen extra» o revisa el radio en «✈ Avión…».", tight, (2 * FixedWing.TURN_RADIUS).toInt(), FixedWing.RUN_IN.toInt()))
+            if (omegaCount > 0) {
+                val reach = (2 + Math.sqrt(3.0)) * FixedWing.TURN_RADIUS
+                w.add(trf("%1\$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2\$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3\$s m más allá del final de las pasadas.", omegaCount, (2 * FixedWing.TURN_RADIUS).toInt(), reach.toInt()))
             }
             w.add(trf("Los giros entre pasadas salen hasta ~%1\$s m fuera de la parcela: que no haya obstáculos ni zonas prohibidas alrededor.", (FixedWing.RUN_IN + 2 * FixedWing.TURN_RADIUS).toInt()))
             if (FixedWing.VTOL) w.add(trf("Toma VTOL: baja en espiral hasta %1\$s m sobre el punto de toma y desciende en vertical. Que esté despejado alrededor.", FixedWing.profile.vtolAlt.toInt()))
@@ -353,7 +361,9 @@ class GridResult(
             val e = GridPlanner.destination(a0, h + 180.0, FixedWing.RUN_IN)
             w.item(FlightPlan.CMD_WAYPOINT, lat = e.lat, lon = e.lon, alt = alt)
         }
-        for ((a, b) in passes) {
+        for ((pi, pass) in passes.withIndex()) {
+            val (a, b) = pass
+            for (o in omegas.getOrElse(pi) { emptyList() }) w.item(FlightPlan.CMD_WAYPOINT, lat = o.lat, lon = o.lon, alt = alt)
             w.item(FlightPlan.CMD_WAYPOINT, lat = a.lat, lon = a.lon, alt = alt)
             if (f.droneCamera) w.item(FlightPlan.CMD_IMAGE_START, p1 = trig)
             w.item(FlightPlan.CMD_WAYPOINT, lat = b.lat, lon = b.lon, alt = alt)
@@ -393,9 +403,10 @@ class GridResult(
             item(FlightPlan.CMD_PARROT_PHOTO_SENSORS, p1 = 69905.0)
             item(FlightPlan.CMD_PARROT_PICTURE_MODE, p1 = 1.0, p2 = trig * 100.0)
         }
-        for (pass in passes) {
+        for ((pi, pass) in passes.withIndex()) {
             val (a, b) = pass
             val yaw = GridPlanner.bearing(a, b)
+            for (o in omegas.getOrElse(pi) { emptyList() }) item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, lat = o.lat, lon = o.lon, alt = alt)
             item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = yaw, lat = a.lat, lon = a.lon, alt = alt)
             if (f.droneCamera) item(FlightPlan.CMD_IMAGE_START, p1 = trig, p3 = 13.0)
             item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = yaw, lat = b.lat, lon = b.lon, alt = alt)
@@ -503,6 +514,54 @@ object GridPlanner {
     fun distance(a: LatLon, b: LatLon) = FlightPlan.haversine(a.lat, a.lon, b.lat, b.lon)
 
     /** Punto a [dist] metros de [p] con rumbo [bearingDeg]. */
+    /**
+     * Giro en Ω entre dos pasadas más juntas que el diámetro de giro (como FreeFlight Pro): primero se abre hacia
+     * el lado contrario, da la vuelta por fuera y entra en la siguiente calle ya enderezado. Tres arcos de radio [r]
+     * tangentes entre sí (derecha-izquierda-derecha o al revés). Devuelve los puntos intermedios (sin [b] ni [a2]),
+     * o una lista vacía si cabe un giro normal.
+     */
+    fun omegaTurn(b: LatLon, h: Double, a2: LatLon, r: Double): List<LatLon> {
+        val dist = distance(b, a2); if (dist < 0.5) return emptyList()
+        val rel = Math.toRadians(bearing(b, a2) - h)
+        val fwd = dist * Math.cos(rel); val lat = dist * Math.sin(rel)   // lat > 0: la siguiente calle está a la derecha
+        val d = Math.abs(lat)
+        if (d >= 2 * r - 1) return emptyList()
+        val side = if (lat >= 0) 1.0 else -1.0
+        val x0 = max(0.0, fwd)
+        val a = Math.sqrt(max(0.0, 4 * r * r - (r + d / 2) * (r + d / 2)))
+        // Marco local: x hacia delante, y hacia la siguiente calle.
+        val o1x = x0; val o1y = -r
+        val o2x = x0 + a; val o2y = d / 2
+        val o3x = x0; val o3y = d + r
+        val pts = ArrayList<Pair<Double, Double>>()
+        if (fwd > 1) pts.add(Pair(x0, 0.0))
+        fun arc(cx: Double, cy: Double, from: Double, to: Double) {
+            val n = max(1, Math.ceil(Math.abs(to - from) / Math.toRadians(45.0)).toInt())
+            for (k in 1..n) { val t = from + (to - from) * k / n; pts.add(Pair(cx + r * Math.cos(t), cy + r * Math.sin(t))) }
+        }
+        val t1 = Math.atan2((o2y - o1y) / 2, (o2x - o1x) / 2)                 // tangente O1–O2 vista desde O1
+        arc(o1x, o1y, Math.PI / 2, t1)                                          // abre hacia fuera (horario en local)
+        val s2 = Math.atan2(o1y - o2y, o1x - o2x)                              // mismo punto visto desde O2
+        var e2 = Math.atan2(o3y - o2y, o3x - o2x)                              // tangente O2–O3 vista desde O2
+        while (e2 < s2) e2 += 2 * Math.PI
+        arc(o2x, o2y, s2, e2)                                                   // vuelta grande por fuera (antihorario)
+        val s3 = Math.atan2(o2y - o3y, o2x - o3x)
+        arc(o3x, o3y, s3, -Math.PI / 2)                                          // endereza en la nueva calle
+        pts.removeAt(pts.size - 1)                                              // el último es (x0, d): el inicio de la calle
+        // y local hacia la calle siguiente = rumbo h ± 90°.
+        return pts.map { (x, y) ->
+            val p1 = if (x >= 0) destination(b, h, x) else destination(b, h + 180, -x)
+            if (y >= 0) destination(p1, h + 90 * side, y) else destination(p1, h - 90 * side, -y)
+        }
+    }
+
+    /** Largo de un giro en Ω desde [b] hasta [a2] pasando por [pts]. */
+    fun pathLength(b: LatLon, pts: List<LatLon>, a2: LatLon): Double {
+        var l = 0.0; var p = b
+        for (q in pts) { l += distance(p, q); p = q }
+        return l + distance(p, a2)
+    }
+
     fun destination(p: LatLon, bearingDeg: Double, dist: Double): LatLon {
         val d = dist / R; val br = Math.toRadians(bearingDeg)
         val la1 = Math.toRadians(p.lat); val lo1 = Math.toRadians(p.lon)
