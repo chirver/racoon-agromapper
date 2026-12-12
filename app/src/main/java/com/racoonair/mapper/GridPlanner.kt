@@ -104,7 +104,8 @@ data class FixedWing(
     }
 
     companion object {
-        val DISCO = Profile("DISCO", 12.5, 40.0, 60.0, 50.0, 31.0, false)
+        /** Disco: Parrot documenta giros de 60 m de diámetro; 35 m de radio (70 m) deja margen para el viento. */
+        val DISCO = Profile("DISCO", 12.5, 35.0, 60.0, 50.0, 31.0, false)
         val PLANE = Profile("PLANE", 15.0, 50.0, 70.0, 50.0, 25.0, false, minSpeed = 12.0)
         /** Swan K1: 10–25 m/s, ~60 min en avión y ~15 min en vuelo estacionario (fabricante). */
         val SWAN = Profile("SWAN", 17.0, 55.0, 90.0, 50.0, 40.0, true, minSpeed = 13.0)
