@@ -45,6 +45,18 @@ class FlyActivity : Activity(), DroneLink.Listener {
     private lateinit var circleBtn: Button
     private lateinit var landBtn: Button
     private lateinit var homeBtn: Button
+    private lateinit var map: MapView
+    private lateinit var mapBox: FrameLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var photoBtn: Button
+    private lateinit var recBtn: Button
+    private var mapFull = false
+    private val track = ArrayList<LatLon>()
+    private var flightStart = 0L
+    private var lastFlightMs = 0L
+    private var pilot: LatLon? = null
+    private var seenPictures = 0
+    private val prefs by lazy { getSharedPreferences("fly", MODE_PRIVATE) }
     private val logLines = ArrayList<String>()
     private val main = Handler(Looper.getMainLooper())
     private var linkedOnce = false
@@ -63,7 +75,13 @@ class FlyActivity : Activity(), DroneLink.Listener {
         UsbMux.onOpened = { onLog(tr("Pulsa Conectar otra vez.")) }
         link = shared ?: DroneLink(applicationContext, this).also { shared = it }
         link.listener = this
-        FlyState.changed = { refreshHud(); refresher?.invoke() }
+        FlyState.changed = {
+            if (FlyState.pictureEvents != seenPictures) {
+                seenPictures = FlyState.pictureEvents
+                onLog(if (FlyState.lastPictureEvent == 0) tr("📷 Foto hecha") else tr("📷 La foto ha fallado (¿tarjeta llena?)"))
+            }
+            refreshHud(); refresher?.invoke()
+        }
         setContentView(buildUi())
         // Las claves de ARSDK se rellenan desde las librerías nativas: cargarlas ANTES de leer FlyState.keys.
         if (!DroneLink.loadLibs()) onLog(tr("ERROR: no se pudieron cargar las librerías ARSDK."))
@@ -74,12 +92,52 @@ class FlyActivity : Activity(), DroneLink.Listener {
         }
         Crumbs.takeLastCrash()?.let { onLog(tr("⚠ La app se cerró por un fallo la última vez. Menú → Registro → Compartir.")); Crumbs.write("crash previo:\n$it") }
         onTelemetry(link.telemetry)
+        main.post(ticker)
+        startPilotLocation()
+    }
+
+    /** Posición del piloto (móvil) para el mapa. */
+    private fun startPilotLocation() {
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 7); return
+        }
+        try {
+            val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
+            val l = android.location.LocationListener { pilot = LatLon(it.latitude, it.longitude) }
+            for (prov in listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)) {
+                if (lm.isProviderEnabled(prov)) lm.requestLocationUpdates(prov, 2000L, 2f, l)
+                lm.getLastKnownLocation(prov)?.let { if (pilot == null) pilot = LatLon(it.latitude, it.longitude) }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 7 && grantResults.any { it == android.content.pm.PackageManager.PERMISSION_GRANTED }) startPilotLocation()
+    }
+
+    // ------------------------------------------------------------------ cámara
+
+    private fun photo() {
+        if (!link.isConnected) { onLog(tr("No conectado.")); return }
+        if (FlyState.pictureState == 1) { onLog(tr("La cámara está ocupada; espera un momento.")); return }
+        link.send(tr("Foto"), link.featD3()?.sendMediaRecordPictureV2())
+    }
+
+    private fun toggleVideo() {
+        if (!link.isConnected) { onLog(tr("No conectado.")); return }
+        val start = FlyState.videoState != 1
+        link.send(if (start) tr("Grabar vídeo") else tr("Parar vídeo"), link.featD3()?.sendMediaRecordVideoV2(
+            if (start) com.parrot.arsdk.arcommands.ARCOMMANDS_ARDRONE3_MEDIARECORD_VIDEOV2_RECORD_ENUM.ARCOMMANDS_ARDRONE3_MEDIARECORD_VIDEOV2_RECORD_START
+            else com.parrot.arsdk.arcommands.ARCOMMANDS_ARDRONE3_MEDIARECORD_VIDEOV2_RECORD_ENUM.ARCOMMANDS_ARDRONE3_MEDIARECORD_VIDEOV2_RECORD_STOP))
     }
 
     override fun onDestroy() {
         super.onDestroy()
         if (link.videoSink === video) link.videoSink = null
         refresher = null
+        main.removeCallbacks(ticker)
+        map.release()
         if (isFinishing) { link.setVideoEnabled(false); link.disconnect() }
     }
 
@@ -98,9 +156,23 @@ class FlyActivity : Activity(), DroneLink.Listener {
     private fun buildUi(): View {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         video = VideoView(this)
-        root.addView(video, FrameLayout.LayoutParams(-1, -1))
+        root.addView(video, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         hud = HudView(this)
         root.addView(hud, FrameLayout.LayoutParams(-1, -1))
+
+        // Mapa: pequeño abajo a la derecha sobre el vídeo; al tocarlo pasa a pantalla completa (y al revés).
+        map = MapView(this)
+        mapBox = FrameLayout(this).apply {
+            background = GradientDrawable().apply { setColor(Color.BLACK); setStroke((2 * dp).toInt(), 0xCCFFFFFF.toInt()); cornerRadius = 8 * dp }
+            setPadding((2 * dp).toInt(), (2 * dp).toInt(), (2 * dp).toInt(), (2 * dp).toInt())
+            addView(map, FrameLayout.LayoutParams(-1, -1))
+        }
+        val swap = View(this).apply { setOnClickListener { setMapFull(!mapFull) } }
+        mapBox.addView(swap, FrameLayout.LayoutParams((56 * dp).toInt(), (56 * dp).toInt(), Gravity.TOP or Gravity.END))
+        swap.background = GradientDrawable().apply { setColor(0x88000000.toInt()); cornerRadius = 8 * dp }
+        val swapTxt = TextView(this).apply { text = "⇱"; textSize = 26f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; isClickable = false }
+        mapBox.addView(swapTxt, FrameLayout.LayoutParams((56 * dp).toInt(), (56 * dp).toInt(), Gravity.TOP or Gravity.END))
+        root.addView(mapBox, FrameLayout.LayoutParams(1, 1))
 
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(0x88000000.toInt()) }
         connectBtn = btn(tr("Conectar")) { onConnect() }
@@ -111,21 +183,65 @@ class FlyActivity : Activity(), DroneLink.Listener {
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         alertsTv = TextView(this).apply { setTextColor(0xFFFFC107.toInt()); textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setShadowLayer(4f, 0f, 0f, Color.BLACK) }
-        root.addView(alertsTv, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = (90 * dp).toInt() })
+        root.addView(alertsTv, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = (64 * dp).toInt() })
 
-        logTv = TextView(this).apply { setTextColor(0xFFE0E0E0.toInt()); textSize = 12f; setShadowLayer(3f, 0f, 0f, Color.BLACK); maxLines = 4 }
-        root.addView(logTv, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = (64 * dp).toInt(); leftMargin = (8 * dp).toInt() })
+        logTv = TextView(this).apply { setTextColor(0xFFE0E0E0.toInt()); textSize = 12f; setShadowLayer(3f, 0f, 0f, Color.BLACK); maxLines = 3 }
+        root.addView(logTv, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { topMargin = (64 * dp).toInt(); leftMargin = (8 * dp).toInt() })
 
-        val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(0x88000000.toInt()) }
+        // Cámara: foto y vídeo, a la derecha
+        val camCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        photoBtn = btn("📷", 0xCC263238.toInt()) { photo() }.apply { textSize = 24f }
+        recBtn = btn("⏺", 0xCC263238.toInt()) { toggleVideo() }.apply { textSize = 24f }
+        camCol.addView(photoBtn, lp()); camCol.addView(recBtn, lp())
+        root.addView(camCol, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = (6 * dp).toInt() })
+
+        bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(0xAA000000.toInt()) }
         takeoffBtn = btn(tr("🛫 Despegar"), 0xCC2E7D32.toInt()) { takeoff() }
         circleBtn = btn(tr("⟳ Círculo"), 0xCC1565C0.toInt()) { circle() }
         landBtn = btn(tr("🛬 Aterrizar"), 0xCC6A1B9A.toInt()) { land() }
         homeBtn = btn(tr("🏠 Casa"), 0xCCEF6C00.toInt()) { home() }
         val emerg = btn(tr("⛔ CORTAR (mantener)"), 0xCCB71C1C.toInt()) { Toast.makeText(this, tr("Mantén pulsado para cortar motores"), Toast.LENGTH_SHORT).show() }
         emerg.setOnLongClickListener { link.emergency(); true }
-        for (b in listOf(takeoffBtn, circleBtn, landBtn, homeBtn, emerg)) bottom.addView(b, lp())
-        root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        for (b in listOf(takeoffBtn, circleBtn, landBtn, homeBtn, emerg)) bottomBar.addView(b, lp())
+        root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutOverlays() }
         return root
+    }
+
+    /** Coloca el mapa (pequeño o completo) y pasa al HUD dónde está el vídeo y cuánto ocupa la barra de abajo. */
+    private fun layoutOverlays() {
+        val root = mapBox.parent as? View ?: return
+        val stripH = (52 * dp).toInt()
+        val bottom = bottomBar.height
+        hud.bottomInset = bottom.toFloat()
+        hud.videoRect.set(video.left.toFloat(), video.top.toFloat(), video.right.toFloat(), video.bottom.toFloat())
+        val lp = mapBox.layoutParams as FrameLayout.LayoutParams
+        val want = if (mapFull) FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = bottom + stripH; topMargin = (52 * dp).toInt() }
+                   else FrameLayout.LayoutParams((root.width * 0.28).toInt(), (root.height * 0.30).toInt(), Gravity.BOTTOM or Gravity.END).apply {
+                       bottomMargin = bottom + stripH + (6 * dp).toInt(); rightMargin = (70 * dp).toInt() }
+        if (lp.width != want.width || lp.height != want.height || lp.bottomMargin != want.bottomMargin || lp.gravity != want.gravity) {
+            mapBox.post { mapBox.layoutParams = want }
+        }
+        hud.update()
+    }
+
+    private fun setMapFull(full: Boolean) {
+        mapFull = full
+        video.visibility = if (full) View.INVISIBLE else View.VISIBLE
+        layoutOverlays()
+        centerMap(force = true)
+    }
+
+    private fun centerMap(force: Boolean = false) {
+        val t = link.telemetry
+        val d = if (t.lat != 500.0) LatLon(t.lat, t.lon) else pilot
+        if (d != null && (force || map.zoom < 14)) map.setCenter(d, if (map.zoom < 14) 17.0 else null)
+        else if (d != null) {
+            // Seguir al dron si se sale del cuarto central
+            val p = map.toScreen(d)
+            if (p[0] < map.width * 0.25f || p[0] > map.width * 0.75f || p[1] < map.height * 0.25f || p[1] > map.height * 0.75f) map.setCenter(d)
+        }
     }
 
     // ------------------------------------------------------------------ conexión
@@ -164,6 +280,7 @@ class FlyActivity : Activity(), DroneLink.Listener {
         val linked = t.connected && (t.droneLinked || !link.throughController)
         if (linked && !linkedOnce) { linkedOnce = true; onDroneLinked() }
         if (!t.connected) { linkedOnce = false; FlyState.reset() }
+        trackFlightTime(t.flyingStateRaw)
         connectBtn.text = if (t.connected || link.connecting) tr("Desconectar") else tr("Conectar")
         val model = when (t.droneModel) { 2 -> "Disco"; 1 -> "Bluegrass"; else -> t.productName.ifEmpty { "—" } }
         val src = when (FlyState.pilotingSource) { 0 -> tr(" · sticks: mando"); 1 -> tr(" · sticks: APP"); else -> "" }
@@ -189,12 +306,46 @@ class FlyActivity : Activity(), DroneLink.Listener {
 
     private fun refreshHud() {
         val t = link.telemetry
-        hud.roll = FlyState.roll; hud.pitch = FlyState.pitch; hud.heading = t.yawDeg
+        hud.roll = FlyState.roll; hud.pitch = FlyState.pitch
+        hud.heading = if (!FlyState.yaw.isNaN()) FlyState.yaw else t.yawDeg
         hud.alt = t.altitude; hud.gs = t.speed; hud.air = FlyState.airspeed; hud.vs = FlyState.vspeed
         hud.fixedWing = isDisco
         hud.home = if (t.lat != 500.0 && t.homeLat != 500.0) FlightPlan.haversine(t.lat, t.lon, t.homeLat, t.homeLon) else Double.NaN
+        hud.droneLat = t.lat; hud.droneLon = t.lon
+        if (prefs.getBoolean("ar_home", true)) { hud.homeLat = t.homeLat; hud.homeLon = t.homeLon } else hud.homeLat = 500.0
+        hud.camTilt = FlyState.camTilt; hud.camPan = FlyState.camPan
+        hud.stabMode = FlyState.flags["stab"] ?: 0
+        hud.hfov = prefs.getFloat("hfov", 80f).toDouble()
+        hud.flightTime = mmss(if (flightStart > 0) System.currentTimeMillis() - flightStart else lastFlightMs)
+        hud.recTime = if (FlyState.videoState == 1 && FlyState.videoSince > 0) mmss(System.currentTimeMillis() - FlyState.videoSince) else ""
+        recBtn.text = if (FlyState.videoState == 1) "⏹" else "⏺"
+        (recBtn.background as? GradientDrawable)?.setColor(if (FlyState.videoState == 1) 0xCCE53935.toInt() else 0xCC263238.toInt())
         hud.update()
+        // Mapa
+        if (t.lat != 500.0) {
+            val d = LatLon(t.lat, t.lon)
+            map.drone = d; map.droneYaw = hud.heading.takeIf { !it.isNaN() }
+            if (t.flyingStateRaw in 1..4 && (track.isEmpty() || FlightPlan.haversine(track.last().lat, track.last().lon, d.lat, d.lon) > 3.0)) {
+                track.add(d); if (track.size > 5000) track.removeAt(0); map.track = track.toList()
+            }
+        }
+        map.home = if (t.homeLat != 500.0) LatLon(t.homeLat, t.homeLon) else null
+        map.phone = pilot
+        centerMap()
     }
+
+    private fun mmss(ms: Long): String = if (ms <= 0) "" else "%d:%02d".format(ms / 60000, (ms / 1000) % 60)
+
+    /** Tiempo de vuelo: desde que despega hasta que vuelve a estar en tierra. */
+    private var lastFlying = -1
+    private fun trackFlightTime(st: Int) {
+        val flying = st in 1..4
+        if (flying && flightStart == 0L) { flightStart = System.currentTimeMillis(); track.clear() }
+        if (!flying && st >= 0 && flightStart > 0L) { lastFlightMs = System.currentTimeMillis() - flightStart; flightStart = 0L }
+        lastFlying = st
+    }
+
+    private val ticker = object : Runnable { override fun run() { refreshHud(); main.postDelayed(this, 1000) } }
 
     override fun onLog(msg: String) {
         val line = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date()) + "  " + msg
@@ -319,8 +470,67 @@ class FlyActivity : Activity(), DroneLink.Listener {
                 else ARCOMMANDS_ARDRONE3_PILOTINGSETTINGS_PITCHMODE_VALUE_ENUM.ARCOMMANDS_ARDRONE3_PILOTINGSETTINGS_PITCHMODE_VALUE_NORMAL)) }) }
         FlyState.flags["banked"]?.let { v -> body.addView(toggle(tr("Giros coordinados (banked turn)"), v == 1) { on ->
             link.send(tr("Giros coordinados"), link.featD3()?.sendPilotingSettingsBankedTurn((if (on) 1 else 0).toByte())) }) }
+        section(body, tr("Cámara"))
+        FlyState.ranges["expo"]?.let { r ->
+            val lbl = TextView(this).apply { setTextColor(Color.WHITE); textSize = 14f }
+            fun show(v: Double) { lbl.text = trf("Exposición: %1\$s EV", "%+.1f".format(v)) }
+            show(r.cur)
+            body.addView(lbl)
+            body.addView(SeekBar(this).apply {
+                max = ((r.max - r.min) * 10).toInt().coerceAtLeast(1); progress = ((r.cur - r.min) * 10).toInt()
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(b: SeekBar?, p: Int, u: Boolean) { show(r.min + p / 10.0) }
+                    override fun onStartTrackingTouch(b: SeekBar?) {}
+                    override fun onStopTrackingTouch(b: SeekBar?) { link.send(tr("Exposición"), link.featD3()?.sendPictureSettingsExpositionSelection((r.min + (b?.progress ?: 0) / 10.0).toFloat())) }
+                })
+            })
+        }
+        body.addView(choice(tr("Balance de blancos"), listOf(tr("Automático"), tr("Tungsteno"), tr("Día soleado"), tr("Nublado"), tr("Fluorescente")), FlyState.flags["wb"]) { i ->
+            link.send(tr("Balance de blancos"), link.featD3()?.sendPictureSettingsAutoWhiteBalanceSelection(
+                com.parrot.arsdk.arcommands.ARCOMMANDS_ARDRONE3_PICTURESETTINGS_AUTOWHITEBALANCESELECTION_TYPE_ENUM.getFromValue(i))) })
+        body.addView(choice(tr("Formato de foto"), listOf("RAW (DNG)", "JPEG", tr("Captura (snapshot)"), tr("JPEG ojo de pez")), FlyState.flags["picFmt"]) { i ->
+            link.send(tr("Formato de foto"), link.featD3()?.sendPictureSettingsPictureFormatSelection(
+                com.parrot.arsdk.arcommands.ARCOMMANDS_ARDRONE3_PICTURESETTINGS_PICTUREFORMATSELECTION_TYPE_ENUM.getFromValue(i))) })
+        body.addView(choice(tr("Resolución de vídeo"), listOf(tr("Graba 1080p · directo 480p"), tr("Graba 720p · directo 720p")), FlyState.flags["vres"]) { i ->
+            link.send(tr("Resolución de vídeo"), link.featD3()?.sendPictureSettingsVideoResolutions(
+                com.parrot.arsdk.arcommands.ARCOMMANDS_ARDRONE3_PICTURESETTINGS_VIDEORESOLUTIONS_TYPE_ENUM.getFromValue(i))) })
+        body.addView(choice(tr("Fotogramas por segundo"), listOf("24", "25", "30"), FlyState.flags["fps"]) { i ->
+            link.send(tr("Fotogramas por segundo"), link.featD3()?.sendPictureSettingsVideoFramerate(
+                com.parrot.arsdk.arcommands.ARCOMMANDS_ARDRONE3_PICTURESETTINGS_VIDEOFRAMERATE_FRAMERATE_ENUM.getFromValue(i))) })
+        FlyState.flags["autorec"]?.let { v -> body.addView(toggle(tr("Grabar vídeo automáticamente al despegar"), v == 1) { on ->
+            link.send(tr("Grabación automática"), link.featD3()?.sendPictureSettingsVideoAutorecordSelection((if (on) 1 else 0).toByte(), 0.toByte())) }) }
+
+        section(body, tr("Punto de casa en el vídeo"))
+        body.addView(toggle(tr("Mostrar la casa (o una flecha hacia ella) sobre el vídeo"), prefs.getBoolean("ar_home", true)) { on -> prefs.edit().putBoolean("ar_home", on).apply() })
+        val fovTv = TextView(this).apply { setTextColor(Color.WHITE); textSize = 14f }
+        fun showFov(v: Int) { fovTv.text = trf("Campo de visión del vídeo: %1\$s° (ajústalo hasta que la H caiga justo sobre casa)", v) }
+        val fov0 = prefs.getFloat("hfov", 80f).toInt(); showFov(fov0)
+        body.addView(fovTv)
+        body.addView(SeekBar(this).apply {
+            max = 80; progress = fov0 - 40
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, p: Int, u: Boolean) { showFov(p + 40); prefs.edit().putFloat("hfov", (p + 40).toFloat()).apply() }
+                override fun onStartTrackingTouch(b: SeekBar?) {}
+                override fun onStopTrackingTouch(b: SeekBar?) {}
+            })
+        })
         note(body, tr("\nCada cambio se manda al soltar el control; el registro muestra «✓» si el dron lo acepta."))
         scrollDialog(tr("Ajustes de vuelo"), body)
+    }
+
+    /** Selector de opción; [current] es el valor que dio el dron (null = no lo ha dicho). */
+    private fun choice(label: String, options: List<String>, current: Int?, pick: (Int) -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        addView(TextView(this@FlyActivity).apply { text = label; setTextColor(Color.WHITE); textSize = 14f }, LinearLayout.LayoutParams(0, -2, 1f))
+        val sp = android.widget.Spinner(this@FlyActivity)
+        sp.adapter = android.widget.ArrayAdapter(this@FlyActivity, android.R.layout.simple_spinner_dropdown_item, options)
+        if (current != null && current in options.indices) sp.setSelection(current, false)
+        var first = true
+        sp.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, i: Int, id: Long) { if (first) { first = false; return }; pick(i) }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+        addView(sp)
     }
 
     private fun toggle(label: String, on: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
