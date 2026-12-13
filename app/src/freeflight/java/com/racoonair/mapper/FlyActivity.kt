@@ -55,6 +55,7 @@ class FlyActivity : Activity(), DroneLink.Listener {
     private var flightStart = 0L
     private var lastFlightMs = 0L
     private var pilot: LatLon? = null
+    private var flown = 0.0
     private var seenPictures = 0
     private val prefs by lazy { getSharedPreferences("fly", MODE_PRIVATE) }
     private val logLines = ArrayList<String>()
@@ -200,7 +201,7 @@ class FlyActivity : Activity(), DroneLink.Listener {
         recBtn = btn("⏺", 0xCC263238.toInt()) { toggleVideo() }.apply { textSize = 24f }
         camCol.addView(photoBtn, lp()); camCol.addView(recBtn, lp())
         camCol.addView(btn("🖼", 0xCC263238.toInt()) { gallery() }.apply { textSize = 22f }, lp())
-        root.addView(camCol, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = (6 * dp).toInt() })
+        root.addView(camCol, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = (6 * dp).toInt() })
 
         bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(0xAA000000.toInt()) }
         takeoffBtn = btn(tr("🛫 Despegar"), 0xCC2E7D32.toInt()) { takeoff() }
@@ -219,15 +220,15 @@ class FlyActivity : Activity(), DroneLink.Listener {
     /** Coloca el mapa (pequeño o completo) y pasa al HUD dónde está el vídeo y cuánto ocupa la barra de abajo. */
     private fun layoutOverlays() {
         val root = mapBox.parent as? View ?: return
-        val stripH = (52 * dp).toInt()
+        val stripH = (hud.panelH + 26 * dp).toInt()
         val bottom = bottomBar.height
         hud.bottomInset = bottom.toFloat()
         hud.videoRect.set(video.left.toFloat(), video.top.toFloat(), video.right.toFloat(), video.bottom.toFloat())
         val lp = mapBox.layoutParams as FrameLayout.LayoutParams
         val want = if (mapFull) FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = bottom + stripH; topMargin = (52 * dp).toInt() }
-                   else FrameLayout.LayoutParams((root.width * 0.28).toInt(), (root.height * 0.30).toInt(), Gravity.BOTTOM or Gravity.END).apply {
-                       bottomMargin = bottom + stripH + (6 * dp).toInt(); rightMargin = (70 * dp).toInt() }
-        if (lp.width != want.width || lp.height != want.height || lp.bottomMargin != want.bottomMargin || lp.gravity != want.gravity) {
+                   else FrameLayout.LayoutParams((root.width * 0.26).toInt(), (root.height * 0.30).toInt(), Gravity.TOP or Gravity.END).apply {
+                       topMargin = (56 * dp).toInt(); rightMargin = (8 * dp).toInt() }
+        if (lp.width != want.width || lp.height != want.height || lp.bottomMargin != want.bottomMargin || lp.topMargin != want.topMargin || lp.gravity != want.gravity) {
             mapBox.post { mapBox.layoutParams = want }
         }
         hud.update()
@@ -323,6 +324,7 @@ class FlyActivity : Activity(), DroneLink.Listener {
         hud.camTilt = FlyState.camTilt; hud.camPan = FlyState.camPan
         hud.stabMode = FlyState.flags["stab"] ?: 0
         hud.hfov = prefs.getFloat("hfov", 80f).toDouble()
+        hud.battery = t.battery; hud.sats = t.satellites; hud.rssi = t.rssi; hud.linkQ = t.linkQuality; hud.flown = flown
         hud.flightTime = mmss(if (flightStart > 0) System.currentTimeMillis() - flightStart else lastFlightMs)
         hud.recTime = if (FlyState.videoState == 1 && FlyState.videoSince > 0) mmss(System.currentTimeMillis() - FlyState.videoSince) else ""
         recBtn.text = if (FlyState.videoState == 1) "⏹" else "⏺"
@@ -333,6 +335,7 @@ class FlyActivity : Activity(), DroneLink.Listener {
             val d = LatLon(t.lat, t.lon)
             map.drone = d; map.droneYaw = hud.heading.takeIf { !it.isNaN() }
             if (t.flyingStateRaw in 1..4 && (track.isEmpty() || FlightPlan.haversine(track.last().lat, track.last().lon, d.lat, d.lon) > 3.0)) {
+                if (track.isNotEmpty()) flown += FlightPlan.haversine(track.last().lat, track.last().lon, d.lat, d.lon)
                 track.add(d); if (track.size > 5000) track.removeAt(0); map.track = track.toList()
             }
         }
@@ -347,12 +350,19 @@ class FlyActivity : Activity(), DroneLink.Listener {
     private var lastFlying = -1
     private fun trackFlightTime(st: Int) {
         val flying = st in 1..4
-        if (flying && flightStart == 0L) { flightStart = System.currentTimeMillis(); track.clear() }
+        if (flying && flightStart == 0L) { flightStart = System.currentTimeMillis(); track.clear(); flown = 0.0; hud.altHist.clear(); hud.spdHist.clear() }
         if (!flying && st >= 0 && flightStart > 0L) { lastFlightMs = System.currentTimeMillis() - flightStart; flightStart = 0L }
         lastFlying = st
     }
 
-    private val ticker = object : Runnable { override fun run() { refreshHud(); main.postDelayed(this, 1000) } }
+    private val ticker = object : Runnable { override fun run() {
+        // Historias de 2 minutos para las gráficas del panel
+        val t = link.telemetry
+        if (t.connected) {
+            hud.altHist.add(t.altitude); hud.spdHist.add(t.speed * 3.6)
+            if (hud.altHist.size > 120) hud.altHist.removeAt(0); if (hud.spdHist.size > 120) hud.spdHist.removeAt(0)
+        }
+        refreshHud(); main.postDelayed(this, 1000) } }
 
     override fun onLog(msg: String) {
         val line = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date()) + "  " + msg
