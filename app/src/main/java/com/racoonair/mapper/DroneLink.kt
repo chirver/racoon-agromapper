@@ -378,6 +378,7 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
     fun featD3(): ARFeatureARDrone3? = controller?.featureARDrone3
     fun featCommon(): ARFeatureCommon? = controller?.featureCommon
     fun featSky(): ARFeatureSkyController? = controller?.featureSkyController
+    fun featMapper(): com.parrot.arsdk.arcontroller.ARFeatureMapper? = controller?.featureMapper
     /** Manda una orden y deja constancia en el registro («✓» o el error). */
     fun send(what: String, e: ARCONTROLLER_ERROR_ENUM?) = check(what, e)
     /** El enlace va a través del SkyController 2. */

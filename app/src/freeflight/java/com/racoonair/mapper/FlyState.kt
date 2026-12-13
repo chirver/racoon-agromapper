@@ -4,6 +4,7 @@ import com.parrot.arsdk.arcontroller.ARCONTROLLER_DICTIONARY_KEY_ENUM as K
 import com.parrot.arsdk.arcontroller.ARFeatureARDrone3 as D3
 import com.parrot.arsdk.arcontroller.ARFeatureCommon as CM
 import com.parrot.arsdk.arcontroller.ARFeatureSkyController as SC
+import com.parrot.arsdk.arcontroller.ARFeatureMapper as MP
 
 /**
  * Estado extra que necesita la app de vuelo libre (lo que la app de mapeo no lee):
@@ -38,6 +39,20 @@ object FlyState {
     val presetFilters = LinkedHashMap<String, String>()     // uid → nombre
     val gamepad = sortedMapOf<Int, Pair<String, Int>>()     // id → (nombre, 0 eje / 1 botón)
 
+    // SkyController 2: «mapper» (configuración de sticks por modelo de dron, la que usa FreeFlight)
+    /** Producto activo del mando (0x090e Disco, 0x0916 Bluegrass…); -1 sin dato. */
+    var activeProduct = -1
+    /** Acción (16 alabeo, 17 profundidad, 18 guiñada, 19 gas…) → eje físico, por producto. */
+    class MapItem(val product: Int, val action: Int, val axis: Int)
+    val mapItems = LinkedHashMap<Int, MapItem>()            // uid → item
+    class ExpoItem(val product: Int, val axis: Int, val expo: Int)
+    val expoItems = LinkedHashMap<Int, ExpoItem>()
+    class InvItem(val product: Int, val axis: Int, val inverted: Boolean)
+    val invItems = LinkedHashMap<Int, InvItem>()
+    /** Valores en directo de los ejes capturados (−100…100), índice = eje. */
+    val axisLive = IntArray(8) { Int.MIN_VALUE }
+    var grabAxes = 0
+
     var changed: (() -> Unit)? = null
 
     fun reset() {
@@ -46,6 +61,7 @@ object FlyState {
         magStarted = false; magAxis = -1; magX = false; magY = false; magZ = false; magFailed = false
         pilotingSource = -1; scMagState = -1; scMagStatus = -1; scMagQuality.fill(-1)
         axisMappings.clear(); axisFilters.clear(); availableMappings.clear(); presetFilters.clear(); gamepad.clear()
+        activeProduct = -1; mapItems.clear(); expoItems.clear(); invItems.clear(); axisLive.fill(Int.MIN_VALUE); grabAxes = 0
     }
 
     private fun n(m: Map<String, Any?>, k: String): Number? = m[k] as? Number
@@ -147,7 +163,20 @@ object FlyState {
             K.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_GAMEPADINFOSSTATE_GAMEPADCONTROL to listOf(
                 SC.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_GAMEPADINFOSSTATE_GAMEPADCONTROL_ID,
                 SC.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_GAMEPADINFOSSTATE_GAMEPADCONTROL_NAME,
-                SC.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_GAMEPADINFOSSTATE_GAMEPADCONTROL_TYPE)
+                SC.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_GAMEPADINFOSSTATE_GAMEPADCONTROL_TYPE),
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_ACTIVEPRODUCT to listOf(MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_ACTIVEPRODUCT_PRODUCT),
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM to listOf(
+                MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_UID, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_PRODUCT,
+                MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_ACTION, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_AXIS),
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM to listOf(
+                MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_UID, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_PRODUCT,
+                MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_AXIS, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_EXPO),
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM to listOf(
+                MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_UID, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_PRODUCT,
+                MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_AXIS, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_INVERTED),
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABAXISEVENT to listOf(
+                MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABAXISEVENT_AXIS, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABAXISEVENT_VALUE),
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABSTATE to listOf(MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABSTATE_AXES)
         )
     }
 
@@ -252,6 +281,33 @@ object FlyState {
                 gamepad[id] = Pair(r[SC.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_GAMEPADINFOSSTATE_GAMEPADCONTROL_NAME]?.toString() ?: "#$id",
                     n(r, SC.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_GAMEPADINFOSSTATE_GAMEPADCONTROL_TYPE)?.toInt() ?: -1)
             }
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_ACTIVEPRODUCT ->
+                n(m, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_ACTIVEPRODUCT_PRODUCT)?.let { activeProduct = it.toInt() and 0xFFFF }
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM -> for (r in rows) {
+                val uid = n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_UID)?.toInt() ?: continue
+                mapItems[uid] = MapItem(n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_PRODUCT)?.toInt()?.and(0xFFFF) ?: -1,
+                    n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_ACTION)?.toInt() ?: -1,
+                    n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_AXISMAPPINGITEM_AXIS)?.toInt() ?: -1)
+            }
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM -> for (r in rows) {
+                val uid = n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_UID)?.toInt() ?: continue
+                expoItems[uid] = ExpoItem(n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_PRODUCT)?.toInt()?.and(0xFFFF) ?: -1,
+                    n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_AXIS)?.toInt() ?: -1,
+                    n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_EXPOMAPITEM_EXPO)?.toInt() ?: -1)
+            }
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM -> for (r in rows) {
+                val uid = n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_UID)?.toInt() ?: continue
+                invItems[uid] = InvItem(n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_PRODUCT)?.toInt()?.and(0xFFFF) ?: -1,
+                    n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_AXIS)?.toInt() ?: -1,
+                    n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_INVERTEDMAPITEM_INVERTED)?.toInt() == 1)
+            }
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABAXISEVENT -> for (r in rows) {
+                val ax = n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABAXISEVENT_AXIS)?.toInt() ?: continue
+                val v = n(r, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABAXISEVENT_VALUE)?.toInt() ?: continue
+                if (ax in 0..7) axisLive[ax] = v.toByte().toInt()
+            }
+            K.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABSTATE ->
+                n(m, MP.ARCONTROLLER_DICTIONARY_KEY_MAPPER_GRABSTATE_AXES)?.let { grabAxes = it.toInt() }
             else -> return
         }
         changed?.invoke()
@@ -259,4 +315,15 @@ object FlyState {
 
     /** Nombre legible de un eje del mando (si el mando lo ha dicho). */
     fun axisName(id: Int): String = gamepad[id]?.first ?: trf("eje %1\$s", id)
+
+    /** Ejes físicos del SkyController 2 (numeración de FreeFlight). */
+    fun sc2Axis(i: Int): String = when (i) {
+        0 -> tr("stick izq. ↔"); 1 -> tr("stick izq. ↕"); 2 -> tr("stick dcho. ↔"); 3 -> tr("stick dcho. ↕"); 4 -> tr("rueda"); else -> trf("eje %1\$s", i)
+    }
+    fun actionName(a: Int): String = when (a) {
+        16 -> tr("ALABEO (girar)"); 17 -> tr("PROFUNDIDAD"); 18 -> tr("GUIÑADA"); 19 -> tr("GAS"); 20 -> tr("cámara pan"); 21 -> tr("cámara tilt"); 22 -> tr("zoom")
+        else -> trf("acción app %1\$s", a)
+    }
+    fun expoName(e: Int): String = when (e) { 0 -> tr("lineal"); 1 -> "expo 0"; 2 -> "expo 1"; 3 -> "expo 2"; 4 -> "expo 4"; else -> "?" }
+    fun productName(p: Int): String = when (p) { 0x090e -> "Disco"; 0x0916 -> "Bluegrass"; 0x090c -> "Bebop 2"; 0x0901 -> "Bebop"; -1 -> "—"; else -> "0x%04x".format(p) }
 }

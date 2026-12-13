@@ -182,6 +182,8 @@ class FlyActivity : Activity(), DroneLink.Listener {
         alertsTv.text = al.joinToString("\n")
         circleBtn.visibility = if (isDisco) View.VISIBLE else View.GONE
         homeBtn.text = if (t.navigateHome == "en curso") tr("✋ Cancelar casa") else tr("🏠 Casa")
+        takeoffBtn.text = if (isDisco && (t.flyingStateRaw == 6 || t.flyingStateRaw == 7)) tr("✋ Cancelar despegue") else tr("🛫 Despegar")
+        landBtn.text = if (isDisco && t.flyingStateRaw == 4) tr("↗ Abortar aterrizaje") else tr("🛬 Aterrizar")
         refreshHud()
     }
 
@@ -211,14 +213,24 @@ class FlyActivity : Activity(), DroneLink.Listener {
 
     private fun takeoff() {
         if (!link.isConnected) { onLog(tr("No conectado.")); return }
-        val msg = if (isDisco) tr("La Disco arrancará el motor y esperará a que la lances. Lánzala con fuerza, de cara al viento y con las alas niveladas.")
-                  else tr("El dron despegará y quedará en estacionario a 1 m.")
-        confirm(tr("Despegar"), msg) { link.send(tr("Despegar"), link.featD3()?.sendPilotingTakeOff()) }
+        val st = link.telemetry.flyingStateRaw
+        if (isDisco && (st == 6 || st == 7)) { // esperando lanzamiento / motor arrancando → cancelar (como FreeFlight)
+            link.send(tr("Cancelar despegue"), link.featD3()?.sendPilotingUserTakeOff(0.toByte())); return
+        }
+        if (isDisco) confirm(tr("Despegar"), tr("La Disco arrancará el motor y esperará a que la lances. Lánzala con fuerza, de cara al viento y con las alas niveladas.")) {
+            // FreeFlight Pro: la Disco entra en despegue con UserTakeOff(1), no con TakeOff.
+            link.send(tr("Despegue (lanzamiento a mano)"), link.featD3()?.sendPilotingUserTakeOff(1.toByte()))
+        } else confirm(tr("Despegar"), tr("El dron despegará y quedará en estacionario a 1 m.")) {
+            link.send(tr("Despegar"), link.featD3()?.sendPilotingTakeOff())
+        }
     }
 
     private fun circle() = link.send(tr("Círculo"), link.featD3()?.sendPilotingCircle(ARCOMMANDS_ARDRONE3_PILOTING_CIRCLE_DIRECTION_ENUM.ARCOMMANDS_ARDRONE3_PILOTING_CIRCLE_DIRECTION_DEFAULT))
 
     private fun land() {
+        if (isDisco && link.telemetry.flyingStateRaw == 4) { // aterrizando → abortar: FreeFlight manda TakeOff
+            link.send(tr("Abortar aterrizaje"), link.featD3()?.sendPilotingTakeOff()); return
+        }
         val msg = if (isDisco) tr("La Disco hará su aproximación y aterrizará cerca del punto de casa. Deja libre la zona.") else tr("El dron aterrizará donde está.")
         confirm(tr("Aterrizar"), msg) { link.land() }
     }
@@ -394,18 +406,28 @@ class FlyActivity : Activity(), DroneLink.Listener {
         val attTv = note(body, "")
         note(body, tr("En tierra puedes inclinar el dron con la mano: el alabeo debe seguirte hacia los dos lados. En vuelo, al mover el stick a la izquierda el alabeo tiene que ir a la izquierda (◀)."))
 
-        section(body, tr("Mapeo y curvas de los sticks"))
+        section(body, tr("Configuración de sticks para este dron (SkyController 2)"))
         val mapTv = note(body, "").apply { typeface = Typeface.MONOSPACE; textSize = 12f }
-        body.addView(LinearLayout(this).apply {
-            addView(btn(tr("Releer")) { requestControllerInfo() }, lp())
-            addView(btn(tr("Restaurar de fábrica"), 0xCCEF6C00.toInt()) {
-                confirm(tr("Restaurar sticks"), tr("Se devuelven el mapeo y las curvas de todos los ejes a los de fábrica. Hazlo en tierra.")) {
-                    link.send(tr("Mapeo de ejes de fábrica"), link.featSky()?.sendAxisMappingsDefaultAxisMapping())
-                    link.send(tr("Curvas de ejes de fábrica"), link.featSky()?.sendAxisFiltersDefaultAxisFilters())
-                    main.postDelayed({ requestControllerInfo() }, 1500)
-                }
-            }, lp())
-        })
+        body.addView(btn(tr("Restaurar sticks de fábrica para este dron"), 0xCCEF6C00.toInt()) {
+            val p = FlyState.activeProduct
+            if (p < 0) { onLog(tr("El mando aún no ha dicho qué dron tiene activo.")); return@btn }
+            confirm(tr("Restaurar sticks"), trf("Se devuelven a fábrica las funciones, curvas e inversiones de los sticks para %1\$s. Hazlo en tierra.", FlyState.productName(p))) {
+                link.send(tr("Sticks de fábrica"), link.featMapper()?.sendResetMapping(p.toShort()))
+                link.send(tr("Mapeo de ejes de fábrica"), link.featSky()?.sendAxisMappingsDefaultAxisMapping())
+                link.send(tr("Curvas de ejes de fábrica"), link.featSky()?.sendAxisFiltersDefaultAxisFilters())
+                main.postDelayed({ requestControllerInfo() }, 1500)
+            }
+        }, lp())
+
+        section(body, tr("Sticks en directo (solo en tierra)"))
+        note(body, tr("Mientras está activo, los sticks NO mueven el dron: sus valores llegan a la app. Al cerrar esta ventana se devuelven al dron."))
+        val liveTv = note(body, "").apply { typeface = Typeface.MONOSPACE; textSize = 13f }
+        body.addView(btn(tr("Ver sticks en directo")) {
+            val st = link.telemetry.flyingStateRaw
+            if (st > 0 && st != 5) { onLog(tr("Solo con el dron en tierra.")); return@btn }
+            FlyState.axisLive.fill(Int.MIN_VALUE)
+            link.send(tr("Leer sticks"), link.featMapper()?.sendGrab(0, 0x1F)); grabbing = true
+        }, lp())
 
         section(body, tr("Prueba en tierra de los elevones (sin hélice girando)"))
         note(body, tr("1. Enciende la Disco y el mando; espera a que enlacen.\n2. Stick derecho a la IZQUIERDA: el elevón izquierdo sube y el derecho baja.\n3. Stick a la DERECHA: al revés.\n4. Stick atrás: los dos suben. Adelante: los dos bajan.\n5. Si uno no se mueve, va a tirones, zumba o tiene juego: servo, varilla o bisagra."))
@@ -420,19 +442,48 @@ class FlyActivity : Activity(), DroneLink.Listener {
             }
             attTv.text = if (FlyState.roll.isNaN()) tr("Sin datos de actitud (¿dron enlazado?)") else
                 trf("Alabeo %1\$s %2\$s°    Cabeceo %3\$s°", if (FlyState.roll < 0) "◀" else "▶", "%.0f".format(Math.abs(FlyState.roll)), "%.0f".format(FlyState.pitch))
-            mapTv.text = if (FlyState.axisMappings.isEmpty() && FlyState.axisFilters.isEmpty()) tr("El mando aún no ha enviado su configuración.") else buildString {
-                val ids = (FlyState.axisMappings.keys + FlyState.axisFilters.keys).toSortedSet()
-                for (id in ids) {
-                    append(FlyState.axisName(id).padEnd(14))
-                    FlyState.axisMappings[id]?.let { append(" → ").append(FlyState.availableMappings[it] ?: it) }
-                    FlyState.axisFilters[id]?.let { append("\n    ").append(tr("curva: ")).append(FlyState.presetFilters[it] ?: it) }
+            mapTv.text = buildString {
+                val p = FlyState.activeProduct
+                append(trf("Dron activo en el mando: %1\$s\n", FlyState.productName(p)))
+                val maps = FlyState.mapItems.values.filter { it.product == p && it.action in 16..19 }.sortedBy { it.action }
+                if (maps.isEmpty()) append(tr("(el mando aún no ha enviado sus funciones)\n"))
+                for (mi in maps) {
+                    append(FlyState.actionName(mi.action).padEnd(16)).append(" ← ").append(FlyState.sc2Axis(mi.axis))
+                    FlyState.expoItems.values.firstOrNull { it.product == p && it.axis == mi.axis }?.let { append(" · ").append(FlyState.expoName(it.expo)) }
+                    if (FlyState.invItems.values.any { it.product == p && it.axis == mi.axis && it.inverted }) append(tr(" · ⚠ INVERTIDO"))
                     append("\n")
                 }
+                if (FlyState.axisMappings.isNotEmpty() || FlyState.axisFilters.isNotEmpty()) {
+                    append(tr("\nConfiguración antigua (SkyController 1):\n"))
+                    for (id in (FlyState.axisMappings.keys + FlyState.axisFilters.keys).toSortedSet())
+                        append("  ${FlyState.axisName(id)}: ${FlyState.axisMappings[id] ?: "—"} · ${FlyState.axisFilters[id] ?: "—"}\n")
+                }
+            }
+            liveTv.text = if (!grabbing) tr("(desactivado)") else (0..4).joinToString("\n") { i ->
+                val v = FlyState.axisLive[i]
+                FlyState.sc2Axis(i).padEnd(14) + if (v == Int.MIN_VALUE) "  —" else "%4d ".format(v) + bar(v)
             }
         }
         refresher?.invoke()
-        scrollDialog(tr("Prueba de mandos"), body)
+        scrollDialog(tr("Prueba de mandos"), body) { releaseGrab() }
     }
+
+    private var grabbing = false
+
+    /** Devuelve los sticks al dron (deja de capturarlos). */
+    private fun releaseGrab() {
+        if (!grabbing) return
+        grabbing = false
+        link.send(tr("Sticks devueltos al dron"), link.featMapper()?.sendGrab(0, 0))
+    }
+
+    /** Barra −100…100 con el centro marcado: «◀◀◀◀|» o «|▶▶▶». */
+    private fun bar(v: Int): String {
+        val n = (Math.abs(v) / 10).coerceIn(0, 10)
+        return if (v < 0) " ".repeat(10 - n) + "◀".repeat(n) + "|" + " ".repeat(10) else " ".repeat(10) + "|" + "▶".repeat(n)
+    }
+
+    override fun onPause() { super.onPause(); releaseGrab() }
 
     // ---------------------------------------------------------------- registro
 
@@ -443,6 +494,10 @@ class FlyActivity : Activity(), DroneLink.Listener {
             append(" · Android ").append(android.os.Build.VERSION.RELEASE).append("\n")
             append(trf("Modo: %1\$s  Estado: %2\$s  Dron: %3\$s\n", link.modeName, link.telemetry.connection, link.telemetry.extension))
             append(trf("Pilotaje: %1\$s · ejes %2\$s · curvas %3\$s\n", FlyState.pilotingSource, FlyState.axisMappings, FlyState.axisFilters))
+            append("Mapper: producto ${FlyState.productName(FlyState.activeProduct)}\n")
+            for (mi in FlyState.mapItems.values) append("  map p=0x%04x acción %d eje %d\n".format(mi.product, mi.action, mi.axis))
+            for (e in FlyState.expoItems.values) append("  expo p=0x%04x eje %d expo %d\n".format(e.product, e.axis, e.expo))
+            for (iv in FlyState.invItems.values) append("  inv p=0x%04x eje %d %s\n".format(iv.product, iv.axis, iv.inverted))
             append(tr("\n== Registro ==\n")); append(logLines.joinToString("\n"))
             append(tr("\n\n== Rastro ==\n")); append(Crumbs.tail(200))
         }
