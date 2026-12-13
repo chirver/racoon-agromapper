@@ -371,6 +371,18 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
 
     // ---------------------------------------------------------------- órdenes
 
+    /** Claves extra que lee otra pantalla; se entregan a [extraHandler] en el hilo principal. */
+    @Volatile var extraKeys: Map<ARCONTROLLER_DICTIONARY_KEY_ENUM, List<String>> = emptyMap()
+    @Volatile var extraHandler: ((ARCONTROLLER_DICTIONARY_KEY_ENUM, List<Map<String, Any?>>) -> Unit)? = null
+    /** Acceso directo a las órdenes del SDK (app de vuelo libre). */
+    fun featD3(): ARFeatureARDrone3? = controller?.featureARDrone3
+    fun featCommon(): ARFeatureCommon? = controller?.featureCommon
+    fun featSky(): ARFeatureSkyController? = controller?.featureSkyController
+    /** Manda una orden y deja constancia en el registro («✓» o el error). */
+    fun send(what: String, e: ARCONTROLLER_ERROR_ENUM?) = check(what, e)
+    /** El enlace va a través del SkyController 2. */
+    val throughController get() = viaController
+
     private fun d3(): ARFeatureARDrone3? = controller?.featureARDrone3
     private fun common(): ARFeatureCommon? = controller?.featureCommon
 
@@ -633,6 +645,17 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
         override fun onCommandReceived(dc: ARDeviceController?, key: ARCONTROLLER_DICTIONARY_KEY_ENUM?, dict: ARControllerDictionary?) {
             if (key == null || dict == null) return
             try {
+                val extra = extraKeys[key]
+                if (extra != null) {
+                    // Otra pantalla (app de vuelo libre) lee más claves: se leen todas las filas (lista o única).
+                    val rows = ArrayList<Map<String, Any?>>()
+                    for (a in dict.values ?: emptyList()) {
+                        if (a == null) continue
+                        val m = HashMap<String, Any?>(); for (k in extra) m[k] = a.get(k)
+                        if (m.values.any { it != null }) rows.add(m)
+                    }
+                    if (rows.isNotEmpty()) main.post { try { extraHandler?.invoke(key, rows) } catch (t: Throwable) { log("extra ${key.name}: ${t.javaClass.simpleName}") } }
+                }
                 val argKeys = argKeys[key] ?: return
                 // Ojo: en ARSDK keySet()/entrySet() devuelven null y get(SINGLE_KEY) nunca es null.
                 // Se leen solo los argumentos conocidos, con get(clave), aquí en el hilo nativo

@@ -2,6 +2,7 @@
 # Compila el APK SIN Android Studio ni Gradle (útil en entornos sin acceso a Google Maven).
 #   FLAVOR=parrot (por defecto) → «Racoon Mapper»: Bluegrass/Disco, ARSDK3. Id com.racoonair.mapper.
 #   FLAVOR=ardupilot            → «Racoon Mapper ArduPilot»: ArduCopter/ArduPlane por MAVLink (radio USB).
+#   FLAVOR=freeflight           → «Racoon FreeFlight»: vuelo libre, ajustes y calibraciones (ARSDK3). Id com.racoonair.freeflight.
 #   FLAVOR=anafi                → «Racoon Mapper ANAFI»: ANAFI, GroundSDK 1.8. Id com.racoonair.mapper.anafi.
 # Requisitos (rutas por variables de entorno):
 #   KOTLINC     -> kotlinc/bin/kotlinc (Kotlin 2.0.x)
@@ -29,6 +30,8 @@ case "$FLAVOR" in
   anafi)  PKG=com.racoonair.mapper.anafi; MANIFEST="$SRC/anafi/AndroidManifest.xml"; EXTRA_CP=":$HERE/groundsdk-deps.jar"
           EXTRA_PKGS="--extra-packages com.parrot.drone.groundsdk:com.parrot.drone.groundsdk.arsdkengine:com.parrot.drone.groundsdk.sdkcore" ;;
   ardupilot) PKG=com.racoonair.mapper.ardupilot; MANIFEST="$SRC/ardupilot/AndroidManifest.xml"; EXTRA_CP=""; EXTRA_PKGS="" ;;
+  # «Racoon FreeFlight»: vuelo libre, ajustes y calibraciones de Bluegrass/Disco (ARSDK3). Usa el enlace del sabor parrot.
+  freeflight) PKG=com.racoonair.freeflight; MANIFEST="$SRC/freeflight/AndroidManifest.xml"; EXTRA_CP=""; EXTRA_PKGS=""; EXTRA_SRC="$SRC/parrot/java" ;;
   *) echo "FLAVOR desconocido: $FLAVOR"; exit 1 ;;
 esac
 echo "== Sabor: $FLAVOR ($PKG) =="
@@ -71,7 +74,7 @@ if [ "$FLAVOR" = ardupilot ]; then
 fi
 
 echo "[1/6] Kotlin → .class"
-"$KOTLINC" "$SRC/main/java" "$SRC/$FLAVOR/java" -cp "$ANDROID_JAR:$ROOT/app/libs/arsdk-3.14-classes.jar$EXTRA_CP:$OUT/classes" \
+"$KOTLINC" "$SRC/main/java" ${EXTRA_SRC:-} "$SRC/$FLAVOR/java" -cp "$ANDROID_JAR:$ROOT/app/libs/arsdk-3.14-classes.jar$EXTRA_CP:$OUT/classes" \
   -d "$OUT/classes" -jvm-target 1.8 -Xlambdas=class -Xsam-conversions=class -no-reflect -nowarn
 (cd "$OUT/classes" && zip -qr ../app.jar .)
 
