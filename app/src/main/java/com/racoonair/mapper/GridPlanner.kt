@@ -78,10 +78,11 @@ data class FixedWing(
     val landing: LatLon? = null,
     /** Rumbo del avión en la final (hacia el punto de toma), grados 0..360. Debe ser de cara al viento. */
     val finalHeading: Double = 0.0,
-    /** Distancia del punto de aproximación al de toma (m). Manual Parrot: pista de aproximación de ~200 m. */
-    val approachDist: Double = 200.0,
-    /** Altura del punto de aproximación (m). */
-    val approachAlt: Double = 30.0,
+    /** Distancia del punto de aproximación al de toma (m). El manual de Parrot habla de ~200 m; en la práctica
+     *  la Disco aterriza en la mitad (comprobado por Jose), así que 100 m por defecto. */
+    val approachDist: Double = 100.0,
+    /** Altura del punto de aproximación (m): 15 m en 100 m es la misma pendiente (~8,5°) que 30 m en 200 m. */
+    val approachAlt: Double = 15.0,
     /** true = la Disco gobierna la Sequoia (Disco-Pro AG con la función activada). false = Sequoia por libre. */
     val droneCamera: Boolean = false,
     /** El rumbo de la final lo ha fijado el piloto (o el viento) para ESTE punto de toma. */
@@ -118,7 +119,7 @@ data class FixedWing(
         val CRUISE get() = profile.cruise           // m/s (Disco: 40–50 km/h)
         val TURN_RADIUS get() = profile.turnRadius  // m: radio de giro prudente
         val RUN_IN get() = profile.runIn            // m: entrada recta antes y después de cada pasada
-        const val ALIGN_EXTRA = 150.0    // m: punto de alineación por detrás de la aproximación
+        const val ALIGN_EXTRA = 75.0     // m: punto de alineación por detrás de la aproximación
         const val APPROACH_RADIUS = 35.0 // m: el mismo que usaba Pix4D
         val MIN_ALT get() = profile.minAlt
         const val CONE_HALF_DEG = 15.0   // cono de 30° del manual
@@ -126,7 +127,7 @@ data class FixedWing(
         const val MAX_LAND_FROM_LAUNCH = 500.0
         const val ELEV_CHECK_DIST = 150.0
         const val MAX_GLIDE = 0.16       // pendiente máx. de la final (≈9°)
-        const val PRE_ALIGN = 200.0      // tramo extra recto si hay que girar mucho para entrar en la final
+        const val PRE_ALIGN = 100.0      // tramo extra recto si hay que girar mucho para entrar en la final
     }
     /** Alturas relativas al lanzamiento (frame 3): se suma el desnivel de la toma. */
     val approachAltRel get() = approachAlt + elevDiff
@@ -202,11 +203,11 @@ class GridResult(
                 if (dl > FixedWing.ELEV_CHECK_DIST && !f.elevSet) b.add(trf("La toma está a %1\$s m del lanzamiento: indica el desnivel en «Aprox…» (0 si es llano).", dl.toInt()))
                 if (f.approachAlt / f.approachDist > FixedWing.MAX_GLIDE) b.add(trf("Final demasiado empinada (%1\$s m en %2\$s m): baja la altura o alarga la aproximación.", "%.0f".format(f.approachAlt), "%.0f".format(f.approachDist)))
                 if (f.approachAltRel > params.altitude) b.add(trf("La aproximación (%1\$s m) no puede ir más alta que el vuelo (%2\$s m).", "%.0f".format(f.approachAltRel), "%.0f".format(params.altitude)))
-                if (f.approachAltRel < 15.0) b.add(trf("Con ese desnivel la aproximación queda a %1\$s m sobre el lanzamiento: súbela.", "%.0f".format(f.approachAltRel)))
+                if (f.approachAltRel < 10.0) b.add(trf("Con ese desnivel la aproximación queda a %1\$s m sobre el lanzamiento: súbela.", "%.0f".format(f.approachAltRel)))
             }
             if (params.altitude < FixedWing.MIN_ALT) b.add(minAltMsg())
-            if (f.approachAlt !in 15.0..60.0) b.add(tr("Altura de aproximación entre 15 y 60 m."))
-            if (f.approachDist !in 120.0..400.0) b.add(tr("Distancia de aproximación entre 120 y 400 m."))
+            if (f.approachAlt !in 10.0..60.0) b.add(tr("Altura de aproximación entre 10 y 60 m."))
+            if (f.approachDist !in 60.0..400.0) b.add(tr("Distancia de aproximación entre 60 y 400 m."))
             // La Disco no puede ir más despacio que su crucero: la Sequoia (1 foto/s como máximo) debe dar abasto.
             if (triggerDistance < FixedWing.CRUISE * params.camera.minIntervalS)
                 b.add(seqMsg())

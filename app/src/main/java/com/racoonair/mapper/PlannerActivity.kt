@@ -342,13 +342,13 @@ class PlannerActivity : Activity(), MapView.Listener {
         if (landStep == 1) {
             Session.fixedWing = Session.fixedWing.copy(landing = p, headingSet = false, elevSet = false, elevDiff = 0.0)
             landStep = 2; landBtn.text = tr("Toca DE DÓNDE llega…")
-            Toast.makeText(this, tr("Ahora toca de dónde llega el avión (lado de la aproximación, ~200 m)"), Toast.LENGTH_LONG).show()
+            Toast.makeText(this, tr("Ahora toca de dónde llega el avión (lado de la aproximación, ~100 m)"), Toast.LENGTH_LONG).show()
             map.landing = null; recompute(); return
         }
         if (landStep == 2) {
             val ld = Session.fixedWing.landing ?: return
-            if (GridPlanner.distance(p, ld) < 50.0) {
-                Toast.makeText(this, tr("Toca más lejos del punto de toma (a 100–200 m, por donde llegará el avión)"), Toast.LENGTH_LONG).show(); return
+            if (GridPlanner.distance(p, ld) < 30.0) {
+                Toast.makeText(this, tr("Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)"), Toast.LENGTH_LONG).show(); return
             }
             Session.fixedWing = Session.fixedWing.copy(finalHeading = GridPlanner.bearing(p, ld), headingSet = true)
             landStep = 0; landBtn.text = tr("🛬 Aterrizaje"); setBtnColor(landBtn, C_GREY)
@@ -889,7 +889,7 @@ class PlannerActivity : Activity(), MapView.Listener {
             .setPositiveButton(tr("Aplicar")) { _, _ ->
                 val d = num(e1); val a = num(e2); val el = num(e3) ?: 0.0
                 if (d != null && a != null && d.isFinite() && a.isFinite() && el.isFinite())
-                    Session.fixedWing = Session.fixedWing.copy(approachDist = d.coerceIn(120.0, 400.0), approachAlt = a.coerceIn(15.0, 60.0),
+                    Session.fixedWing = Session.fixedWing.copy(approachDist = d.coerceIn(60.0, 400.0), approachAlt = a.coerceIn(10.0, 60.0),
                         elevDiff = el.coerceIn(-50.0, 50.0), elevSet = true)
                 recompute()
             }.show()

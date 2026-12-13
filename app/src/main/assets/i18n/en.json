@@ -98,11 +98,9 @@
  "Acércate a la parcela (la zona visible debe ser de unos pocos km) y vuelve a intentarlo.": "Zoom in to the field (the visible area should be a few km) and try again.",
  "Acércate más para ver los recintos": "Zoom in further to see the parcels",
  "Ahora (%1$s): %2$s %3$s\n\n": "Now (%1$s): %2$s %3$s\n\n",
- "Ahora toca de dónde llega el avión (lado de la aproximación, ~200 m)": "Now tap where the aircraft comes in from (approach side, ~200 m)",
  "Alerta del dron: %1$s": "Drone alert: %1$s",
  "Altura (m)": "Height (m)",
  "Altura de aproximación (m)": "Approach height (m)",
- "Altura de aproximación entre 15 y 60 m.": "Approach height between 15 and 60 m.",
  "Altura entre 10 y 120 m": "Height between 10 and 120 m",
  "Altura muy baja (<20 m): obstáculos y muchas fotos.": "Height very low (<20 m): obstacles and many photos.",
  "Altura máx: %1$s m  ·  mín WP: %2$s m\n": "Max height: %1$s m  ·  min WP: %2$s m\n",
@@ -212,7 +210,6 @@
  "Disco: el punto de lanzamiento del plan está a %1$s m del dron.": "Disco: the plan's launch point is %1$s m from the drone.",
  "Disparo Sequoia cada %.1f m": "Sequoia trigger every %.1f m",
  "Distancia de aproximación (m)": "Approach distance (m)",
- "Distancia de aproximación entre 120 y 400 m.": "Approach distance between 120 and 400 m.",
  "Dron vía mando: %1$s": "Drone via controller: %1$s",
  "Dron y cámara": "Drone and camera",
  "Duración %.1f min · recorrido %.0f m · velocidad media %.1f m/s · batería %s→%s %%\nEventos:\n%s": "Duration %.1f min · distance %.0f m · average speed %.1f m/s · battery %s→%s %%\nEvents:\n%s",
@@ -506,7 +503,6 @@
  "Toca el mapa…": "Tap the map…",
  "Toca el punto de TOMA…": "Tap the TOUCHDOWN point…",
  "Toca la parcela…": "Tap the field…",
- "Toca más lejos del punto de toma (a 100–200 m, por donde llegará el avión)": "Tap farther from the touchdown point (100–200 m away, where the aircraft will come in)",
  "Tocar en el mapa para fijar la casa": "Tap on the map to set home",
  "Toque ignorado (la misión acaba de arrancar)": "Tap ignored (the mission just started)",
  "Tormenta prevista": "Storm forecast",
@@ -1112,5 +1108,9 @@
  "Velocidad mínima en misión (m/s)": "Minimum mission speed (m/s)",
  "si la cámara no llega a las fotos, las pasadas se vuelan más despacio, nunca por debajo de esta": "if the camera can't keep up, passes are flown slower, never below this",
  "HEQ Swan K1: no tiene alerones ni timón, gira con la diferencia de empuje de los motores y abre mucho los giros. Por defecto 55 m de radio (medido en vuelo); con el avión conectado se calcula con sus parámetros. ": "HEQ Swan K1: no ailerons or rudder, it turns with differential motor thrust and makes wide turns. Default radius 55 m (measured in flight); with the aircraft connected it is computed from its parameters. ",
- "%1$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3$s m más allá del final de las pasadas.": "%1$s omega turn(s) (like FreeFlight Pro): the passes are closer than the turn diameter (%2$s m), so it first swings to the other side and enters the next line already straight. It goes up to ~%3$s m beyond the end of the passes."
+ "%1$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3$s m más allá del final de las pasadas.": "%1$s omega turn(s) (like FreeFlight Pro): the passes are closer than the turn diameter (%2$s m), so it first swings to the other side and enters the next line already straight. It goes up to ~%3$s m beyond the end of the passes.",
+ "Altura de aproximación entre 10 y 60 m.": "Approach altitude between 10 and 60 m.",
+ "Distancia de aproximación entre 60 y 400 m.": "Approach distance between 60 and 400 m.",
+ "Ahora toca de dónde llega el avión (lado de la aproximación, ~100 m)": "Now tap where the aircraft comes from (approach side, ~100 m)",
+ "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Tap further from the landing point (about 100 m, where the aircraft will come from)"
 }

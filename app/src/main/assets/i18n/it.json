@@ -98,11 +98,9 @@
  "Acércate a la parcela (la zona visible debe ser de unos pocos km) y vuelve a intentarlo.": "Avvicinati all'appezzamento (l'area visibile deve essere di pochi km) e riprova.",
  "Acércate más para ver los recintos": "Avvicinati di più per vedere le particelle",
  "Ahora (%1$s): %2$s %3$s\n\n": "Ora (%1$s): %2$s %3$s\n\n",
- "Ahora toca de dónde llega el avión (lado de la aproximación, ~200 m)": "Ora tocca da dove arriva l'aereo (lato di avvicinamento, ~200 m)",
  "Alerta del dron: %1$s": "Allerta del drone: %1$s",
  "Altura (m)": "Altezza (m)",
  "Altura de aproximación (m)": "Altezza di avvicinamento (m)",
- "Altura de aproximación entre 15 y 60 m.": "Altezza di avvicinamento tra 15 e 60 m.",
  "Altura entre 10 y 120 m": "Altezza tra 10 e 120 m",
  "Altura muy baja (<20 m): obstáculos y muchas fotos.": "Altezza molto bassa (<20 m): ostacoli e molte foto.",
  "Altura máx: %1$s m  ·  mín WP: %2$s m\n": "Altezza max: %1$s m  ·  min WP: %2$s m\n",
@@ -212,7 +210,6 @@
  "Disco: el punto de lanzamiento del plan está a %1$s m del dron.": "Disco: il punto di lancio del piano è a %1$s m dal drone.",
  "Disparo Sequoia cada %.1f m": "Scatto Sequoia ogni %.1f m",
  "Distancia de aproximación (m)": "Distanza di avvicinamento (m)",
- "Distancia de aproximación entre 120 y 400 m.": "Distanza di avvicinamento tra 120 e 400 m.",
  "Dron vía mando: %1$s": "Drone via radiocomando: %1$s",
  "Dron y cámara": "Drone e fotocamera",
  "Duración %.1f min · recorrido %.0f m · velocidad media %.1f m/s · batería %s→%s %%\nEventos:\n%s": "Durata %.1f min · percorso %.0f m · velocità media %.1f m/s · batteria %s→%s %%\nEventi:\n%s",
@@ -506,7 +503,6 @@
  "Toca el mapa…": "Tocca la mappa…",
  "Toca el punto de TOMA…": "Tocca il punto di CONTATTO…",
  "Toca la parcela…": "Tocca l'appezzamento…",
- "Toca más lejos del punto de toma (a 100–200 m, por donde llegará el avión)": "Tocca più lontano dal punto di contatto (a 100–200 m, da dove arriverà l'aereo)",
  "Tocar en el mapa para fijar la casa": "Tocca la mappa per fissare la casa",
  "Toque ignorado (la misión acaba de arrancar)": "Tocco ignorato (la missione è appena partita)",
  "Tormenta prevista": "Temporale previsto",
@@ -1112,5 +1108,9 @@
  "Velocidad mínima en misión (m/s)": "Velocità minima in missione (m/s)",
  "si la cámara no llega a las fotos, las pasadas se vuelan más despacio, nunca por debajo de esta": "se la fotocamera non ce la fa, le strisciate si volano più lente, mai sotto questa",
  "HEQ Swan K1: no tiene alerones ni timón, gira con la diferencia de empuje de los motores y abre mucho los giros. Por defecto 55 m de radio (medido en vuelo); con el avión conectado se calcula con sus parámetros. ": "HEQ Swan K1: niente alettoni né timone, vira con la spinta differenziale dei motori e allarga molto le virate. Raggio predefinito 55 m (misurato in volo); con l'aereo collegato si calcola dai suoi parametri. ",
- "%1$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3$s m más allá del final de las pasadas.": "%1$s virata/e a Ω (come FreeFlight Pro): le strisciate sono più vicine del diametro di virata (%2$s m), quindi si allarga prima dall'altra parte ed entra nella strisciata successiva già allineato. Esce fino a ~%3$s m oltre la fine delle strisciate."
+ "%1$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3$s m más allá del final de las pasadas.": "%1$s virata/e a Ω (come FreeFlight Pro): le strisciate sono più vicine del diametro di virata (%2$s m), quindi si allarga prima dall'altra parte ed entra nella strisciata successiva già allineato. Esce fino a ~%3$s m oltre la fine delle strisciate.",
+ "Altura de aproximación entre 10 y 60 m.": "Quota di avvicinamento tra 10 e 60 m.",
+ "Distancia de aproximación entre 60 y 400 m.": "Distanza di avvicinamento tra 60 e 400 m.",
+ "Ahora toca de dónde llega el avión (lado de la aproximación, ~100 m)": "Ora tocca da dove arriva l'aereo (lato di avvicinamento, ~100 m)",
+ "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Tocca più lontano dal punto di atterraggio (a circa 100 m, da dove arriverà l'aereo)"
 }

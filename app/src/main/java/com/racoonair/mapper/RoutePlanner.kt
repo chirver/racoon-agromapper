@@ -98,11 +98,11 @@ class RoutePlan(
                 if (dl > FixedWing.ELEV_CHECK_DIST && !f.elevSet) b.add(trf("La toma está a %1\$s m del lanzamiento: indica el desnivel en «Aprox…» (0 si es llano).", dl.toInt()))
                 if (f.approachAlt / f.approachDist > FixedWing.MAX_GLIDE) b.add(trf("Final demasiado empinada (%1\$s m en %2\$s m): baja la altura o alarga la aproximación.", "%.0f".format(f.approachAlt), "%.0f".format(f.approachDist)))
                 if (f.approachAltRel > params.altitude) b.add(trf("La aproximación (%1\$s m) no puede ir más alta que el vuelo (%2\$s m).", "%.0f".format(f.approachAltRel), "%.0f".format(params.altitude)))
-                if (f.approachAltRel < 15.0) b.add(trf("Con ese desnivel la aproximación queda a %1\$s m sobre el lanzamiento: súbela.", "%.0f".format(f.approachAltRel)))
+                if (f.approachAltRel < 10.0) b.add(trf("Con ese desnivel la aproximación queda a %1\$s m sobre el lanzamiento: súbela.", "%.0f".format(f.approachAltRel)))
             }
             if (params.altitude < FixedWing.MIN_ALT) b.add(if (FixedWing.isDiscoProfile) trf("La Disco necesita volar a %1\$s m o más.", FixedWing.MIN_ALT.toInt()) else trf("Altura mínima para el ala fija: %1\$s m.", FixedWing.MIN_ALT.toInt()))
-            if (f.approachAlt !in 15.0..60.0) b.add(tr("Altura de aproximación entre 15 y 60 m."))
-            if (f.approachDist !in 120.0..400.0) b.add(tr("Distancia de aproximación entre 120 y 400 m."))
+            if (f.approachAlt !in 10.0..60.0) b.add(tr("Altura de aproximación entre 10 y 60 m."))
+            if (f.approachDist !in 60.0..400.0) b.add(tr("Distancia de aproximación entre 60 y 400 m."))
             if (estimatedSeconds > FixedWing.USABLE_MIN * 60) b.add(if (FixedWing.isDiscoProfile) trf("Vuelo estimado de %1\$s min: no cabe en una batería de Disco. Acorta la ruta.", "%.0f".format(estimatedSeconds / 60)) else trf("Vuelo estimado de %1\$s min: supera la autonomía configurada (%2\$s min, «✈ Avión…»). Divide la zona.", "%.0f".format(estimatedSeconds / 60), FixedWing.USABLE_MIN.toInt()))
         } else {
             val maxMin = if (params.camera.platform == Platform.ANAFI) Plan3D.ANAFI_USABLE_MIN else 18.0
