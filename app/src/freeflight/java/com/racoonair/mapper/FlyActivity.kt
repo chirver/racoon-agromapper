@@ -118,6 +118,12 @@ class FlyActivity : Activity(), DroneLink.Listener {
 
     // ------------------------------------------------------------------ cámara
 
+    private fun gallery() {
+        if (link.telemetry.flyingStateRaw in 1..4)
+            confirm(tr("Fotos y vídeos"), tr("El dron está en vuelo: descargar ahora carga el enlace y el vídeo puede ir a tirones. ¿Seguir?")) { MediaGallery(this, link) { onLog(it) }.show() }
+        else MediaGallery(this, link) { onLog(it) }.show()
+    }
+
     private fun photo() {
         if (!link.isConnected) { onLog(tr("No conectado.")); return }
         if (FlyState.pictureState == 1) { onLog(tr("La cámara está ocupada; espera un momento.")); return }
@@ -193,6 +199,7 @@ class FlyActivity : Activity(), DroneLink.Listener {
         photoBtn = btn("📷", 0xCC263238.toInt()) { photo() }.apply { textSize = 24f }
         recBtn = btn("⏺", 0xCC263238.toInt()) { toggleVideo() }.apply { textSize = 24f }
         camCol.addView(photoBtn, lp()); camCol.addView(recBtn, lp())
+        camCol.addView(btn("🖼", 0xCC263238.toInt()) { gallery() }.apply { textSize = 22f }, lp())
         root.addView(camCol, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = (6 * dp).toInt() })
 
         bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setBackgroundColor(0xAA000000.toInt()) }
@@ -393,9 +400,9 @@ class FlyActivity : Activity(), DroneLink.Listener {
     // ------------------------------------------------------------------ menú
 
     private fun menu() {
-        val items = arrayOf(tr("Ajustes de vuelo"), tr("Calibraciones"), tr("Prueba de mandos"), tr("Registro y diagnóstico"))
+        val items = arrayOf(tr("Fotos y vídeos del dron"), tr("Ajustes de vuelo"), tr("Calibraciones"), tr("Prueba de mandos"), tr("Registro y diagnóstico"))
         AlertDialog.Builder(this).setItems(items) { _, i ->
-            when (i) { 0 -> settings(); 1 -> calibrations(); 2 -> sticks(); 3 -> logDialog() }
+            when (i) { 0 -> gallery(); 1 -> settings(); 2 -> calibrations(); 3 -> sticks(); 4 -> logDialog() }
         }.show()
     }
 
