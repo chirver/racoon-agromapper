@@ -1112,5 +1112,8 @@
  "Altura de aproximación entre 10 y 60 m.": "Approach altitude between 10 and 60 m.",
  "Distancia de aproximación entre 60 y 400 m.": "Approach distance between 60 and 400 m.",
  "Ahora toca de dónde llega el avión (lado de la aproximación, ~100 m)": "Now tap where the aircraft comes from (approach side, ~100 m)",
- "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Tap further from the landing point (about 100 m, where the aircraft will come from)"
+ "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Tap further from the landing point (about 100 m, where the aircraft will come from)",
+ "Plan: punto %1$s alcanzado": "Plan: point %1$s reached",
+ "En vuelo: siguiente punto #%1$s a %2$s m": "In flight: next point #%1$s at %2$s m",
+ "== Último plan subido ==\n": "== Last uploaded plan ==\n"
 }

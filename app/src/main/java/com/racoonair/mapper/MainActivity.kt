@@ -1707,6 +1707,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         planUploaded = false
         link.uploadPlan(p) { ok ->
             planUploaded = ok
+            if (ok) { uploadedPlan = p; Crumbs.write("plan subido: ${p.items.size} ítems") }
             if (ok) Toast.makeText(this, tr("Plan subido"), Toast.LENGTH_SHORT).show()
             refreshButtons()
         }
@@ -2096,7 +2097,8 @@ class MainActivity : Activity(), DroneLink.Listener {
         sb.append(trf("Modo: %1\$s  Estado: %2\$s  Dron: %3\$s\n\n", link.modeName, link.telemetry.connection, link.telemetry.extension))
         sb.append(tr("== Registro de la app ==\n")).append(logLines.reversed().joinToString("\n")).append("\n\n")
         Session.lastCrash?.let { sb.append(tr("== Último fallo Java ==\n")).append(it).append("\n\n") }
-        sb.append(tr("== Rastro (sobrevive a cierres) ==\n")).append(Crumbs.tail(120)).append("\n\n")
+        sb.append(tr("== Rastro (sobrevive a cierres) ==\n")).append(Crumbs.tail(160)).append("\n\n")
+        uploadedPlan?.let { sb.append(tr("== Último plan subido ==\n")).append(it.text.trim()).append("\n\n") }
         fun logcat(vararg args: String, filter: (String) -> Boolean = { true }, max: Int) {
             try {
                 val p = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", *args))
@@ -2131,7 +2133,33 @@ class MainActivity : Activity(), DroneLink.Listener {
 
     private fun fmt(v: Double, digits: Int, unit: String) = if (v.isNaN()) "—" else "%.${digits}f %s".format(v, unit)
 
+    /** Último plan subido al dron (va en el Diagnóstico) y seguimiento en vuelo para saber dónde se atasca. */
+    private var uploadedPlan: FlightPlan? = null
+    private var lastItemLogged = -2
+    private var lastPosLog = 0L
+
+    private fun logPlanProgress(t: DroneLink.Telemetry) {
+        val up = uploadedPlan ?: return
+        if (!t.planPlaying) { lastItemLogged = -2; return }
+        if (t.missionItem != lastItemLogged && t.missionItem >= 0) {
+            lastItemLogged = t.missionItem
+            val it = up.items.firstOrNull { i -> i.index == t.missionItem }
+            onLog(trf("Plan: punto %1\$s alcanzado", t.missionItem) + (it?.let { " (cmd ${it.command})" } ?: ""))
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastPosLog >= 10_000 && t.lat != 500.0 && t.lat != 0.0) {
+            lastPosLog = now
+            // Siguiente punto con posición después del último alcanzado.
+            val next = up.items.firstOrNull { i -> i.index > t.missionItem && i.lat != 0.0 && i.command in setOf(FlightPlan.CMD_WAYPOINT, FlightPlan.CMD_LAND) }
+            val d = next?.let { FlightPlan.haversine(t.lat, t.lon, it.lat, it.lon) }
+            Crumbs.write("vuelo: %.6f,%.6f alt %.0f m · v %.1f m/s · siguiente #%s a %s m".format(java.util.Locale.ROOT,
+                t.lat, t.lon, t.altitude, t.speed, next?.index ?: "-", d?.let { "%.0f".format(it) } ?: "?"))
+            if (d != null) onLog(trf("En vuelo: siguiente punto #%1\$s a %2\$s m", next.index, "%.0f".format(d)))
+        }
+    }
+
     override fun onTelemetry(t: DroneLink.Telemetry) {
+        logPlanProgress(t)
         // Al empezar/acabar la misión cambia la paleta del dron (fija de mosaico): la lectura tiene que seguirla.
         if (t.planPlaying != lastPlanPlaying) { lastPlanPlaying = t.planPlaying; wasHot = false; updateThermalOverlay() }
         // Progreso: solo índices confirmados por el dron DESPUÉS de este VOLAR.

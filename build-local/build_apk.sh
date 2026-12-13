@@ -81,11 +81,15 @@ mkdir -p "$OUT/std" && (cd "$OUT/std" && unzip -qo "$STDLIB_JAR" -x 'META-INF/*'
 echo "[3/6] .class → classes.dex (dx)"
 DX_IN=("$OUT/app.jar" "$OUT/stdlib.jar")
 [ "$FLAVOR" = anafi ] && DX_IN+=("$HERE/groundsdk-deps.jar")
+# D8 siempre que esté (D8JAR de env.sh): la kotlin-stdlib 2.x trae lambdas invokedynamic (compareBy, sortedBy…)
+# y con dx la app se cae con NoSuchMethodError LambdaMetafactory al planificar alas.
+D8_JAR="${D8_JAR:-${D8JAR:-}}"
 if [ -n "${D8_JAR:-}" ]; then
   # D8 traduce las lambdas de Java 8 (GroundSDK las usa); dx no, y Android no tiene LambdaMetafactory.
   java -Xmx3g -cp "$D8_JAR" com.android.tools.r8.D8 --release --min-api 26 --lib "$ANDROID_JAR" \
     --output "$OUT/dex" "${DX_IN[@]}"
 else
+  echo "AVISO: sin D8 (dx) la kotlin-stdlib puede fallar en el móvil (LambdaMetafactory)."
   [ "$FLAVOR" = anafi ] && { echo "ERROR: la app ANAFI necesita D8 (variable D8_JAR): dx no traduce las lambdas de GroundSDK"; exit 1; }
   java -Xmx3g -cp "$DX_JAR" com.android.dx.command.Main --dex --min-sdk-version=26 --multi-dex \
     --output="$OUT/dex" "${DX_IN[@]}"

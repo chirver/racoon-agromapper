@@ -1112,5 +1112,8 @@
  "Altura de aproximación entre 10 y 60 m.": "Anflughöhe zwischen 10 und 60 m.",
  "Distancia de aproximación entre 60 y 400 m.": "Anflugstrecke zwischen 60 und 400 m.",
  "Ahora toca de dónde llega el avión (lado de la aproximación, ~100 m)": "Jetzt tippen, woher das Flugzeug kommt (Anflugseite, ~100 m)",
- "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Weiter vom Landepunkt entfernt tippen (etwa 100 m, von wo das Flugzeug kommt)"
+ "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Weiter vom Landepunkt entfernt tippen (etwa 100 m, von wo das Flugzeug kommt)",
+ "Plan: punto %1$s alcanzado": "Plan: Punkt %1$s erreicht",
+ "En vuelo: siguiente punto #%1$s a %2$s m": "Im Flug: nächster Punkt #%1$s in %2$s m",
+ "== Último plan subido ==\n": "== Zuletzt hochgeladener Plan ==\n"
 }

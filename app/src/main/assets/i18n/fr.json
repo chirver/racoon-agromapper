@@ -1112,5 +1112,8 @@
  "Altura de aproximación entre 10 y 60 m.": "Hauteur d'approche entre 10 et 60 m.",
  "Distancia de aproximación entre 60 y 400 m.": "Distance d'approche entre 60 et 400 m.",
  "Ahora toca de dónde llega el avión (lado de la aproximación, ~100 m)": "Touchez maintenant d'où arrive l'avion (côté approche, ~100 m)",
- "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Touchez plus loin du point de poser (à environ 100 m, d'où arrivera l'avion)"
+ "Toca más lejos del punto de toma (a unos 100 m, por donde llegará el avión)": "Touchez plus loin du point de poser (à environ 100 m, d'où arrivera l'avion)",
+ "Plan: punto %1$s alcanzado": "Plan : point %1$s atteint",
+ "En vuelo: siguiente punto #%1$s a %2$s m": "En vol : prochain point #%1$s à %2$s m",
+ "== Último plan subido ==\n": "== Dernier plan envoyé ==\n"
 }
