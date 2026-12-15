@@ -105,8 +105,9 @@ data class FixedWing(
     }
 
     companion object {
-        /** Disco: Parrot documenta giros de 60 m de diámetro; 35 m de radio (70 m) deja margen para el viento. */
-        val DISCO = Profile("DISCO", 12.5, 35.0, 60.0, 50.0, 31.0, false)
+        /** Disco: Parrot documenta giros de 60 m de diámetro (FreeFlight: órbita de 30 m, 25–50); 35 m deja margen para el viento.
+         *  Entrada recta de 100 m: en vuelo real la Disco necesitaba más de 60 m para coger la línea. */
+        val DISCO = Profile("DISCO", 12.5, 35.0, 100.0, 50.0, 31.0, false)
         val PLANE = Profile("PLANE", 15.0, 50.0, 70.0, 50.0, 25.0, false, minSpeed = 12.0)
         /** Swan K1: 10–25 m/s, ~60 min en avión y ~15 min en vuelo estacionario (fabricante). */
         val SWAN = Profile("SWAN", 17.0, 55.0, 90.0, 50.0, 40.0, true, minSpeed = 13.0)
@@ -128,6 +129,8 @@ data class FixedWing(
         const val ELEV_CHECK_DIST = 150.0
         const val MAX_GLIDE = 0.16       // pendiente máx. de la final (≈9°)
         const val PRE_ALIGN = 100.0      // tramo extra recto si hay que girar mucho para entrar en la final
+        /** Disco: cuánto se pasa de la toma (m). La toma que se manda se adelanta eso por la final. */
+        @Volatile var landShift: Double = 20.0
     }
     /** Alturas relativas al lanzamiento (frame 3): se suma el desnivel de la toma. */
     val approachAltRel get() = approachAlt + elevDiff
@@ -322,7 +325,9 @@ class GridResult(
                 w.add(trf("Pasadas a %1\$s m/s (su crucero es %2\$s) para que la cámara llegue a todas las fotos; así los giros son de ~%3\$s m de radio.", fmt1(FixedWing.CRUISE), fmt1(FixedWing.base.cruise), FixedWing.TURN_RADIUS.toInt()))
             if (omegaCount > 0) {
                 val reach = (2 + Math.sqrt(3.0)) * FixedWing.TURN_RADIUS
-                w.add(trf("%1\$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2\$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3\$s m más allá del final de las pasadas.", omegaCount, (2 * FixedWing.TURN_RADIUS).toInt(), reach.toInt()))
+                w.add(if (FixedWing.isDiscoProfile)
+                    trf("%1\$s giro(s) en círculo (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2\$s m), así que la Disco da la vuelta alrededor de un centro entre las dos calles y entra en la siguiente ya enderezada. Se sale hasta ~%3\$s m más allá del final de las pasadas.", omegaCount, (2 * FixedWing.TURN_RADIUS).toInt(), reach.toInt())
+                else trf("%1\$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2\$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3\$s m más allá del final de las pasadas.", omegaCount, (2 * FixedWing.TURN_RADIUS).toInt(), reach.toInt()))
             }
             w.add(trf("Los giros entre pasadas salen hasta ~%1\$s m fuera de la parcela: que no haya obstáculos ni zonas prohibidas alrededor.", (FixedWing.RUN_IN + 2 * FixedWing.TURN_RADIUS).toInt()))
             if (FixedWing.VTOL) w.add(trf("Toma VTOL: baja en espiral hasta %1\$s m sobre el punto de toma y desciende en vertical. Que esté despejado alrededor.", FixedWing.profile.vtolAlt.toInt()))
@@ -404,7 +409,14 @@ class GridResult(
             item(FlightPlan.CMD_PARROT_PHOTO_SENSORS, p1 = 69905.0)
             item(FlightPlan.CMD_PARROT_PICTURE_MODE, p1 = 1.0, p2 = trig * 100.0)
         }
-        for ((pi, pass) in passes.withIndex()) {
+        // Como FreeFlight Pro con la Disco: los giros NO son puntos por los que pasar sino un punto de ÓRBITA
+        // (centro del giro, param3 = radio, + horario / − antihorario); la Disco rodea el centro y sale tangente
+        // hacia el siguiente punto. Las pasadas llevan puntos cada ≤60 m para que la Disco vaya SOBRE la línea
+        // (persiguiendo un punto lejano solo se acerca a la línea poco a poco y vuela en paralelo).
+        val r0 = FixedWing.TURN_RADIUS
+        // ArduPilot (avión/VTOL en esta exportación): ArduPlane no usa el radio de paso, así que ahí se mantienen
+        // los giros en Ω como puntos y los extremos de la pasada.
+        if (!FixedWing.isDiscoProfile) for ((pi, pass) in passes.withIndex()) {
             val (a, b) = pass
             val yaw = GridPlanner.bearing(a, b)
             for (o in omegas.getOrElse(pi) { emptyList() }) item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, lat = o.lat, lon = o.lon, alt = alt)
@@ -412,16 +424,42 @@ class GridResult(
             if (f.droneCamera) item(FlightPlan.CMD_IMAGE_START, p1 = trig, p3 = 13.0)
             item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = yaw, lat = b.lat, lon = b.lon, alt = alt)
             if (f.droneCamera) item(FlightPlan.CMD_IMAGE_STOP)
+        } else for ((pi, pass) in passes.withIndex()) {
+            val (a, b) = pass
+            val yaw = GridPlanner.bearing(a, b)
+            if (pi > 0) {
+                val (pa, pb) = passes[pi - 1]
+                val h0 = GridPlanner.bearing(pa, pb)
+                val rel = Math.toRadians(GridPlanner.bearing(pb, a) - h0)
+                val side = GridPlanner.distance(pb, a) * Math.sin(rel)          // > 0: la siguiente calle a la derecha
+                val c = GridPlanner.midpoint(pb, a)
+                val r = max(r0, Math.abs(side) / 2)
+                item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p3 = if (side >= 0) r else -r, lat = c.lat, lon = c.lon, alt = alt)
+            }
+            // Puntos sobre la pasada, dejando libre la zona del giro (≥ radio + 25 m de cada extremo)
+            val len = GridPlanner.distance(a, b)
+            val margin = min(r0 + 25.0, len / 2 - 1.0)
+            val inner = max(0.0, len - 2 * margin)
+            val n = max(1, Math.ceil(inner / 60.0).toInt())
+            val pts = (0..n).map { k -> GridPlanner.destination(a, yaw, margin + inner * k / n) }
+            item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = yaw, lat = pts[0].lat, lon = pts[0].lon, alt = alt)
+            if (f.droneCamera) item(FlightPlan.CMD_IMAGE_START, p1 = trig, p3 = 13.0)
+            for (q in pts.drop(1)) item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = yaw, lat = q.lat, lon = q.lon, alt = alt)
+            if (f.droneCamera) item(FlightPlan.CMD_IMAGE_STOP)
         }
-        val al = f.alignPoint!!; val ap = f.approachPoint!!
+        // La Disco se pasa de la toma (vuelo real: >20 m): todo el tramo final se adelanta [FixedWing.landShift] m.
+        val shift = if (FixedWing.isDiscoProfile) FixedWing.landShift else 0.0
+        val fl = f.copy(landing = GridPlanner.destination(ld, f.finalHeading + 180.0, shift))
+        val ldW = fl.landing!!
+        val al = fl.alignPoint!!; val ap = fl.approachPoint!!
         val apAlt = f.approachAltRel
         val alignAlt = max(apAlt, min(alt, apAlt + 20.0))
         val last = passes.lastOrNull()?.second ?: home
-        if (f.needsPreAlign(last)) { val pa = f.preAlignPoint!!
+        if (fl.needsPreAlign(last)) { val pa = fl.preAlignPoint!!
             item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = f.finalHeading, lat = pa.lat, lon = pa.lon, alt = max(alignAlt, min(alt, apAlt + 30.0))) }
         item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = f.finalHeading, lat = al.lat, lon = al.lon, alt = alignAlt)
         item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p3 = FixedWing.APPROACH_RADIUS, lat = ap.lat, lon = ap.lon, alt = apAlt)
-        item(FlightPlan.CMD_LAND, lat = ld.lat, lon = ld.lon, alt = f.elevDiff)
+        item(FlightPlan.CMD_LAND, lat = ldW.lat, lon = ldW.lon, alt = f.elevDiff)
         return sb.toString()
     }
 
@@ -555,6 +593,9 @@ object GridPlanner {
             if (y >= 0) destination(p1, h + 90 * side, y) else destination(p1, h - 90 * side, -y)
         }
     }
+
+    /** Punto medio (vale para distancias cortas). */
+    fun midpoint(a: LatLon, b: LatLon) = LatLon((a.lat + b.lat) / 2, (a.lon + b.lon) / 2)
 
     /** Largo de un giro en Ω desde [b] hasta [a2] pasando por [pts]. */
     fun pathLength(b: LatLon, pts: List<LatLon>, a2: LatLon): Double {

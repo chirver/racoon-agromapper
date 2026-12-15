@@ -717,7 +717,10 @@ class PlannerActivity : Activity(), MapView.Listener {
 
     /** Características del avión elegido, con lo que haya cambiado el piloto en «✈ Avión…». */
     private fun applyProfile() {
-        if (!Flavor.ARDUPILOT) { FixedWing.profile = FixedWing.DISCO; FixedWing.base = FixedWing.DISCO; return }
+        if (!Flavor.ARDUPILOT) {
+            FixedWing.profile = FixedWing.DISCO; FixedWing.base = FixedWing.DISCO
+            FixedWing.landShift = prefs.getFloat("disco_land_shift", 20f).toDouble(); return
+        }
         val base = if (isVtol) FixedWing.SWAN else FixedWing.PLANE
         val k = "fw_${base.id}_"
         FixedWing.profile = base.copy(
@@ -878,6 +881,11 @@ class PlannerActivity : Activity(), MapView.Listener {
         val (v2, e2) = field(tr("Altura de aproximación (m)"), fmt(f.approachAlt))
         val (v3, e3) = field(tr("Desnivel toma − lanzamiento (m)"), fmt(f.elevDiff), tr("0 si es llano"))
         box.addView(v1); box.addView(v2); box.addView(v3)
+        var e4: EditText? = null
+        if (!Flavor.ARDUPILOT) {
+            val (v4, ee) = field(tr("La Disco se pasa de la toma (m)"), fmt(FixedWing.landShift), tr("la toma que se le manda se adelanta esto por la final; 0 = sin corrección"))
+            box.addView(v4); e4 = ee
+        }
         box.addView(TextView(this).apply {
             setTextColor(C_DIM); textSize = 12f
             text = tr("La Disco llega al punto de aproximación a esa altura y baja en línea recta hasta el punto de toma. ") +
@@ -891,6 +899,8 @@ class PlannerActivity : Activity(), MapView.Listener {
                 if (d != null && a != null && d.isFinite() && a.isFinite() && el.isFinite())
                     Session.fixedWing = Session.fixedWing.copy(approachDist = d.coerceIn(60.0, 400.0), approachAlt = a.coerceIn(10.0, 60.0),
                         elevDiff = el.coerceIn(-50.0, 50.0), elevSet = true)
+                e4?.let { num(it) }?.takeIf { it.isFinite() }?.let {
+                    FixedWing.landShift = it.coerceIn(0.0, 60.0); prefs.edit().putFloat("disco_land_shift", FixedWing.landShift.toFloat()).apply() }
                 recompute()
             }.show()
     }

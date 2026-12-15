@@ -650,7 +650,12 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                 if (extra != null) {
                     // Otra pantalla (app de vuelo libre) lee más claves: se leen todas las filas (lista o única).
                     val rows = ArrayList<Map<String, Any?>>()
-                    for (a in dict.values ?: emptyList()) {
+                    // Listas: dict.values. Órdenes sueltas: según la versión de ARSDK values puede venir vacío o
+                    // nulo, así que entonces se lee la entrada única (como hace la lectura principal).
+                    val vals = try { dict.values?.filterNotNull() } catch (_: Throwable) { null }
+                    val srcs = if (!vals.isNullOrEmpty()) vals
+                        else listOfNotNull(dict.get(ARControllerDictionary.ARCONTROLLER_DICTIONARY_SINGLE_KEY))
+                    for (a in srcs) {
                         if (a == null) continue
                         val m = HashMap<String, Any?>(); for (k in extra) m[k] = a.get(k)
                         if (m.values.any { it != null }) rows.add(m)
