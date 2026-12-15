@@ -719,7 +719,7 @@ class PlannerActivity : Activity(), MapView.Listener {
     private fun applyProfile() {
         if (!Flavor.ARDUPILOT) {
             FixedWing.profile = FixedWing.DISCO; FixedWing.base = FixedWing.DISCO
-            FixedWing.landShift = prefs.getFloat("disco_land_shift", 20f).toDouble(); return
+            FixedWing.landShift = prefs.getFloat("disco_land_shift", 90f).toDouble(); return
         }
         val base = if (isVtol) FixedWing.SWAN else FixedWing.PLANE
         val k = "fw_${base.id}_"
@@ -900,7 +900,7 @@ class PlannerActivity : Activity(), MapView.Listener {
                     Session.fixedWing = Session.fixedWing.copy(approachDist = d.coerceIn(60.0, 400.0), approachAlt = a.coerceIn(10.0, 60.0),
                         elevDiff = el.coerceIn(-50.0, 50.0), elevSet = true)
                 e4?.let { num(it) }?.takeIf { it.isFinite() }?.let {
-                    FixedWing.landShift = it.coerceIn(0.0, 60.0); prefs.edit().putFloat("disco_land_shift", FixedWing.landShift.toFloat()).apply() }
+                    FixedWing.landShift = it.coerceIn(0.0, 150.0); prefs.edit().putFloat("disco_land_shift", FixedWing.landShift.toFloat()).apply() }
                 recompute()
             }.show()
     }

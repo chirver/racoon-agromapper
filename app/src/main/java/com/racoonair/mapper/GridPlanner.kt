@@ -129,8 +129,9 @@ data class FixedWing(
         const val ELEV_CHECK_DIST = 150.0
         const val MAX_GLIDE = 0.16       // pendiente máx. de la final (≈9°)
         const val PRE_ALIGN = 100.0      // tramo extra recto si hay que girar mucho para entrar en la final
-        /** Disco: cuánto se pasa de la toma (m). La toma que se manda se adelanta eso por la final. */
-        @Volatile var landShift: Double = 20.0
+        /** Disco: cuánto se pasa de la toma (m). La toma que se manda se adelanta eso por la final.
+         *  Vuelo real 15-12: pasó sobre el punto LAND a ~5 m de altura y planeó 103 m más (FreeFlight pide 200 m de pista). */
+        @Volatile var landShift: Double = 90.0
     }
     /** Alturas relativas al lanzamiento (frame 3): se suma el desnivel de la toma. */
     val approachAltRel get() = approachAlt + elevDiff
