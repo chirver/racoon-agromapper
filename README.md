@@ -56,7 +56,7 @@
 Android may warn that the app is "unrecognised" (Play Protect) because it is not from the Play Store. Choose *Install anyway*.
 
 ### Install
-**[⬇ Download RacoonAgroMapper-0.17.2.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-0.17.2.apk)**, open it on the phone and allow installing from unknown sources. Older and newer builds: [`dist/`](dist) and [Releases](../../releases).
+**[⬇ Download RacoonAgroMapper-0.17.3.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-0.17.3.apk)**, open it on the phone and allow installing from unknown sources. Older and newer builds: [`dist/`](dist) and [Releases](../../releases).
 **ANAFI Thermal / 4K (3D missions, experimental):** [⬇ RacoonAgroMapper-ANAFI-0.18.0.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-ANAFI-0.18.0.apk). It installs alongside the Bluegrass/Disco app.
 **ArduPilot (ArduCopter / ArduPlane, experimental):** [⬇ RacoonAgroMapper-ArduPilot-0.3.4.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-ArduPilot-0.3.4.apk). Connects through a USB telemetry radio (SiK/RFD900 at 57600), the flight controller's own USB (115200) with an OTG cable, or Bluetooth (Skydroid T10/H12 transmitters, HC-05 modules). Same planner (grid, 3D, route), uploaded as a MAVLink mission. Multirotor: GUIDED take-off, then AUTO. Fixed wing: arms in AUTO for a hand launch (needs `TKOFF_THR_MINACC` > 0). VTOL / QuadPlane, ArduPilot or PX4 (HEQ Swan K1 runs PX4): vertical take-off, passes in plane mode with wide turns, spiral descent and vertical landing. Tested against ArduPilot SITL (Copter 4.5, Plane): `tools/sitl-test`. No video yet.
 
@@ -102,7 +102,7 @@ If the app saves your Bluegrass or Disco from the drawer, you can buy me a coffe
 - Android puede avisar de «app no reconocida» (Play Protect) porque no viene de la Play Store: pulsa *Instalar de todas formas*.
 
 ### Instalar
-**[⬇ Descargar RacoonAgroMapper-0.17.2.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-0.17.2.apk)**, ábrelo en el móvil y permite instalar apps de origen desconocido.
+**[⬇ Descargar RacoonAgroMapper-0.17.3.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-0.17.3.apk)**, ábrelo en el móvil y permite instalar apps de origen desconocido.
 **ANAFI Thermal / 4K (misiones 3D, experimental):** [⬇ RacoonAgroMapper-ANAFI-0.18.0.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-ANAFI-0.18.0.apk). Se instala junto a la app de Bluegrass/Disco.
 **ArduPilot (ArduCopter / ArduPlane, experimental):** [⬇ RacoonAgroMapper-ArduPilot-0.3.4.apk](https://github.com/chirver/racoon-agromapper/raw/main/dist/RacoonAgroMapper-ArduPilot-0.3.4.apk). Se conecta por radio de telemetría USB (SiK/RFD900 a 57600), por el USB de la controladora (115200) con cable OTG o por Bluetooth (mandos Skydroid T10/H12, módulos HC-05). Mismo planificador (malla, 3D, ruta), subido como misión MAVLink. Multirrotor: despegue en GUIDED y luego AUTO. Ala fija: se arma en AUTO para lanzarla a mano (necesita `TKOFF_THR_MINACC` > 0). VTOL / QuadPlane, con ArduPilot o PX4 (el HEQ Swan K1 lleva PX4): despegue vertical, pasadas en avión con giros amplios, espiral de bajada y toma vertical. Probada contra ArduPilot SITL (Copter 4.5, Plane): `tools/sitl-test`. Aún sin vídeo.
 

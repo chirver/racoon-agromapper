@@ -326,9 +326,25 @@ class GridResult(
                 w.add(trf("Pasadas a %1\$s m/s (su crucero es %2\$s) para que la cámara llegue a todas las fotos; así los giros son de ~%3\$s m de radio.", fmt1(FixedWing.CRUISE), fmt1(FixedWing.base.cruise), FixedWing.TURN_RADIUS.toInt()))
             if (omegaCount > 0) {
                 val reach = (2 + Math.sqrt(3.0)) * FixedWing.TURN_RADIUS
-                w.add(if (FixedWing.isDiscoProfile)
-                    trf("%1\$s giro(s) en círculo (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2\$s m), así que la Disco da la vuelta alrededor de un centro entre las dos calles y entra en la siguiente ya enderezada. Se sale hasta ~%3\$s m más allá del final de las pasadas.", omegaCount, (2 * FixedWing.TURN_RADIUS).toInt(), reach.toInt())
-                else trf("%1\$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2\$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3\$s m más allá del final de las pasadas.", omegaCount, (2 * FixedWing.TURN_RADIUS).toInt(), reach.toInt()))
+                w.add(if (FixedWing.isDiscoProfile) {
+                    // Parcela justa para la Disco: con calles más juntas que su diámetro de giro sale del círculo torcida
+                    // y puede dar vueltas hasta coger la pasada (vuelo 16-12). Se propone qué cambiar.
+                    val diam = 2 * FixedWing.TURN_RADIUS
+                    val gaps = (1 until passes.size).map { i ->
+                        val (pa, pb) = passes[i - 1]
+                        val rel = Math.toRadians(GridPlanner.bearing(pb, passes[i].first) - GridPlanner.bearing(pa, pb))
+                        Math.abs(GridPlanner.distance(pb, passes[i].first) * Math.sin(rel))
+                    }.filter { it < diam - 1 }
+                    val minGap = gaps.minOrNull() ?: diam
+                    val altNeed = Math.ceil(params.altitude * diam / max(minGap, 1.0) / 5.0) * 5.0
+                    trf("⚠ Parcela justa para la Disco: %1\$s giro(s) entre calles a %2\$s m, y la Disco necesita unos %3\$s m para girar limpia. Puede dar vueltas hasta coger la pasada. ", omegaCount, minGap.toInt(), diam.toInt()) +
+                        (if (altNeed <= 120.0) trf("Para evitarlo: sube la altura a ~%1\$s m o baja el solape lateral.", altNeed.toInt())
+                         else tr("Para evitarlo: amplía la zona una o dos calles por los lados; con más calles el planificador se salta la de al lado y gira amplio (bajar el solape lateral también ayuda, pero por debajo de ~60 % el mosaico sufre)."))
+                } else trf("%1\$s giro(s) en Ω (como FreeFlight Pro): las pasadas están más juntas que el diámetro de giro (%2\$s m), así que se abre hacia el otro lado y entra en la calle siguiente ya enderezado. Se sale hasta ~%3\$s m más allá del final de las pasadas.", omegaCount, (2 * FixedWing.TURN_RADIUS).toInt(), reach.toInt()))
+            }
+            if (FixedWing.isDiscoProfile && passes.isNotEmpty()) {
+                val inField = passes.maxOf { GridPlanner.distance(it.first, it.second) } - 2 * FixedWing.RUN_IN
+                if (inField < 100.0) w.add(trf("⚠ Pasadas de solo ~%1\$s m dentro de la parcela: a la Disco apenas le da tiempo a enderezarse antes de girar otra vez. Mejor parcelas de más de 100 m de largo, o gira el rumbo de las pasadas al lado largo.", max(0.0, inField).toInt()))
             }
             w.add(trf("Los giros entre pasadas salen hasta ~%1\$s m fuera de la parcela: que no haya obstáculos ni zonas prohibidas alrededor.", (FixedWing.RUN_IN + 2 * FixedWing.TURN_RADIUS).toInt()))
             if (FixedWing.VTOL) w.add(trf("Toma VTOL: baja en espiral hasta %1\$s m sobre el punto de toma y desciende en vertical. Que esté despejado alrededor.", FixedWing.profile.vtolAlt.toInt()))
