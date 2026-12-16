@@ -428,6 +428,7 @@ class GridResult(
         } else for ((pi, pass) in passes.withIndex()) {
             val (a, b) = pass
             val yaw = GridPlanner.bearing(a, b)
+            var tight = false
             if (pi > 0) {
                 val (pa, pb) = passes[pi - 1]
                 val h0 = GridPlanner.bearing(pa, pb)
@@ -435,17 +436,22 @@ class GridResult(
                 val side = GridPlanner.distance(pb, a) * Math.sin(rel)          // > 0: la siguiente calle a la derecha
                 val c = GridPlanner.midpoint(pb, a)
                 val r = max(r0, Math.abs(side) / 2)
+                tight = Math.abs(side) < 2 * r0 - 1
                 item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p3 = if (side >= 0) r else -r, lat = c.lat, lon = c.lon, alt = alt)
             }
-            // Puntos sobre la pasada, dejando libre la zona del giro (≥ radio + 25 m de cada extremo)
+            // Puntos sobre la pasada, dejando libre la zona del giro. Tras un giro cerrado (calles más juntas que el
+            // diámetro) la Disco sale del círculo torcida: el primer punto va más lejos para que llegue a él sin
+            // tener que volver (vuelo 16-12: con el punto a 64 m del centro estuvo 2,5 min dando vueltas).
             val len = GridPlanner.distance(a, b)
-            val margin = min(r0 + 25.0, len / 2 - 1.0)
-            val inner = max(0.0, len - 2 * margin)
+            val endM = min(r0 + 25.0, len / 2 - 1.0)
+            val startM = min(if (tight) 2 * r0 + 40.0 else r0 + 25.0, len / 2 - 1.0)
+            val inner = max(0.0, len - startM - endM)
             val n = max(1, Math.ceil(inner / 60.0).toInt())
-            val pts = (0..n).map { k -> GridPlanner.destination(a, yaw, margin + inner * k / n) }
-            item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = yaw, lat = pts[0].lat, lon = pts[0].lon, alt = alt)
+            val pts = (0..n).map { k -> GridPlanner.destination(a, yaw, startM + inner * k / n) }
+            // Fotos desde la salida del giro (antes iban tras el primer punto: con el punto más lejos se perderían).
             if (f.droneCamera) item(FlightPlan.CMD_IMAGE_START, p1 = trig, p3 = 13.0)
-            for (q in pts.drop(1)) item(FlightPlan.CMD_WAYPOINT, p2 = 5.0, p4 = yaw, lat = q.lat, lon = q.lon, alt = alt)
+            // Radio de aceptación 15 m (Pix4D usaba 5: la Disco daba vueltas para «tocar» puntos que rozaba).
+            for (q in pts) item(FlightPlan.CMD_WAYPOINT, p2 = 15.0, p4 = yaw, lat = q.lat, lon = q.lon, alt = alt)
             if (f.droneCamera) item(FlightPlan.CMD_IMAGE_STOP)
         }
         // La Disco se pasa de la toma (vuelo real: >20 m): todo el tramo final se adelanta [FixedWing.landShift] m.
