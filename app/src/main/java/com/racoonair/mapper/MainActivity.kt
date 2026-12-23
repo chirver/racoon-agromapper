@@ -989,6 +989,13 @@ class MainActivity : Activity(), DroneLink.Listener {
         mt.addView(row(button(tr("Borrar rastro"), C_GREY) { Session.track.clear(); flightMap.track = emptyList() },
             button(tr("Compartir log"), C_GREY) { shareLastFlight() }))
         mt.addView(row(button(tr("Exportar KML"), C_GREY) { exportFlightKml() }, button(tr("🔥 Puntos calientes"), C_GREY) { hotspotsDialog() }))
+        if (Flavor.FIXED_WING && !Flavor.ARDUPILOT) {
+            ndviBtn = button("", C_GREY) { ndviMenu() }
+            mt.addView(row(ndviBtn!!))
+            flightMap.ndviRotOffset = prefs.getInt("ndvi_rot", 0).toFloat()
+            (link as? DroneLink)?.liveDuringPlan = prefs.getBoolean("ndvi_live", true)
+            updateNdviBtn()
+        }
         root.addView(mt); mapToolsCard = mt
 
         // Misión
@@ -2000,6 +2007,52 @@ class MainActivity : Activity(), DroneLink.Listener {
     private var liveTestUntil = 0L
     private var liveShown: LiveNdvi.Result? = null
 
+    private var ndviBtn: Button? = null
+    private var ndviCount = -1
+
+    private fun updateNdviBtn() {
+        val on = prefs.getBoolean("ndvi_live", true)
+        val n = link.liveTiles.size
+        ndviBtn?.text = if (!on) tr("🌱 NDVI en vivo: APAGADO") else if (n == 0) tr("🌱 NDVI en vivo: listo") else
+            trf("🌱 NDVI en vivo: %1\$s imágenes%2\$s", n, link.liveTiles.lastOrNull()?.mean?.let { " · %.2f".format(it) } ?: "")
+    }
+
+    /** NDVI en vivo sobre el mapa: activar, ver/ocultar, orientar y borrar. */
+    private fun ndviMenu() {
+        val on = prefs.getBoolean("ndvi_live", true)
+        val rot = prefs.getInt("ndvi_rot", 0)
+        val items = arrayOf(
+            if (on) tr("Apagar NDVI en vivo durante los planes") else tr("Encender NDVI en vivo durante los planes"),
+            if (flightMap.showNdvi) tr("Ocultar la capa NDVI del mapa") else tr("Mostrar la capa NDVI en el mapa"),
+            trf("Girar las imágenes 90° (ahora %1\$s°)", rot),
+            tr("Borrar la capa NDVI"),
+            tr("Qué significan los colores"))
+        AlertDialog.Builder(this).setTitle(tr("🌱 NDVI en vivo")).setItems(items) { _, i ->
+            when (i) {
+                0 -> { prefs.edit().putBoolean("ndvi_live", !on).apply(); (link as? DroneLink)?.liveDuringPlan = !on }
+                1 -> flightMap.showNdvi = !flightMap.showNdvi
+                2 -> { val r = (rot + 90) % 360; prefs.edit().putInt("ndvi_rot", r).apply(); flightMap.ndviRotOffset = r.toFloat()
+                       onLog(trf("Imágenes NDVI giradas %1\$s° respecto al morro.", r)) }
+                3 -> { link.liveTilesClear(); flightMap.ndviTiles = emptyList(); ndviCount = 0 }
+                4 -> AlertDialog.Builder(this).setTitle(tr("🌱 Colores del NDVI")).setMessage(
+                        tr("Rojo: suelo desnudo o planta muy débil (NDVI < 0,2).\nAmarillo: vegetación floja.\nVerde: vegetación vigorosa (NDVI > 0,8).\n\n") +
+                        tr("Es una vista previa para orientarse en el campo: imágenes de baja resolución colocadas con el GPS del dron, con descuadres de algunos metros (más en los giros). El mapa bueno sale del procesado de las fotos.\n\n") +
+                        tr("Si las imágenes salen giradas respecto a la parcela, usa «Girar 90°» hasta que cuadren con los lindes."))
+                    .setPositiveButton(tr("Vale"), null).show()
+            }
+            updateNdviBtn()
+        }.show()
+    }
+
+    /** Lleva al mapa las imágenes NDVI nuevas. */
+    private fun syncNdviTiles() {
+        val n = link.liveTiles.size
+        if (n == ndviCount) return
+        ndviCount = n
+        flightMap.ndviTiles = link.liveTiles.toList()
+        updateNdviBtn()
+    }
+
     private fun onLiveNdviTest() {
         if (!link.isConnected) { onLog(tr("Conecta primero con el dron.")); return }
         AlertDialog.Builder(this).setTitle(tr("🌱 Prueba de NDVI en vivo"))
@@ -2026,7 +2079,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         }
         if (r === liveShown) return
         liveShown = r
-        if (liveTestUntil == 0L && !link.telemetry.planPlaying) return
+        if (liveTestUntil == 0L) return  // en vuelo van al mapa, sin ventanas
         liveTestUntil = 0
         showLiveNdvi(r)
     }
@@ -2173,6 +2226,7 @@ class MainActivity : Activity(), DroneLink.Listener {
             } else Toast.makeText(this, tr("La calibración radiométrica FALLÓ: repítela"), Toast.LENGTH_LONG).show()
         }
         checkLiveNdvi()
+        if (ndviBtn != null) syncNdviTiles()
         FlightRecorder.update(applicationContext, t, planName)
         // Cronómetro real de la misión (despegue → aterrizaje) para calibrar la estimación.
         if (Session.missionStartedAt > 0) {

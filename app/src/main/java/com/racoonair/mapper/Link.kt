@@ -39,6 +39,9 @@ interface Link {
     val liveDir: java.io.File? get() = null
     /** Último NDVI en vivo procesado (para verlo en pantalla). */
     val liveLast: LiveNdvi.Result? get() = null
+    /** Imágenes NDVI en vivo colocadas en el mapa durante este vuelo. */
+    val liveTiles: List<LiveNdvi.GeoTile> get() = emptyList()
+    fun liveTilesClear() {}
 
     /** Vídeo en directo: el enlace entrega los fotogramas a [videoSink] mientras esté activado. */
     val supportsVideo: Boolean

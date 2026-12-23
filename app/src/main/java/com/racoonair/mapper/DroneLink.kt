@@ -410,6 +410,8 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
             check(tr("Vel. vertical autónoma 2,5 m/s"), d.sendPilotingSettingsSetAutonomousFlightMaxVerticalSpeed(2.5f))
         }
         check(tr("App pilotando"), c.sendControllerIsPiloting(1.toByte()))
+        // NDVI en vivo: sesión nueva en la Sequoia con vista en vivo (rojo + NIR), como Pix4Dfields.
+        if (liveDuringPlan && telemetry.sequoiaSeen && controller?.featureSequoiaCam != null) { tiles.clear(); liveNdviStart() }
         check(tr("INICIAR plan"), c.sendMavlinkStart(REMOTE_PLAN_NAME, ARCOMMANDS_COMMON_MAVLINK_START_TYPE_ENUM.ARCOMMANDS_COMMON_MAVLINK_START_TYPE_FLIGHTPLAN))
     }
 
@@ -443,6 +445,11 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
 
     override val liveDir: File get() = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "ndvi_vivo")
     override val liveLast: LiveNdvi.Result? get() = liveResult
+    private val tiles = java.util.concurrent.CopyOnWriteArrayList<LiveNdvi.GeoTile>()
+    override val liveTiles: List<LiveNdvi.GeoTile> get() = tiles
+    override fun liveTilesClear() { tiles.clear() }
+    /** Abrir la vista en vivo de la Sequoia al iniciar un plan (NDVI pintándose en el mapa). */
+    @Volatile var liveDuringPlan = true
 
     /** Abre una sesión en la Sequoia: crea carpeta nueva en su tarjeta y deja disponible la vista en vivo. */
     override fun liveNdviStart() {
@@ -499,6 +506,11 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                 name, pos.first, pos.second, pos.third, yaw, System.currentTimeMillis()))
             val r = LiveNdvi.process(local)
             liveResult = r
+            // Al mapa: con posición válida y algo de altura (en tierra la huella no tiene sentido).
+            if (pos.first != 500.0 && pos.third > 5.0) LiveNdvi.thumb(r)?.let { bmp ->
+                tiles.add(LiveNdvi.GeoTile(pos.first, pos.second, pos.third, if (yaw.isNaN()) 0.0 else yaw, bmp, r.ndviMean(), System.currentTimeMillis()))
+                if (tiles.size > 400) tiles.removeAt(0)   // ~20 MB como mucho
+            }
             log(trf("Vista en vivo: %1\$s bajada en %2\$s s · %3\$s", name, "%.1f".format((System.currentTimeMillis() - t0) / 1000.0), r.info) +
                 (r.ndviMean()?.let { trf(" · NDVI medio %1\$s", "%.2f".format(it)) } ?: tr(" · sin NDVI (hacen falta 2 bandas)")))
             main.post { listener.onTelemetry(telemetry) }

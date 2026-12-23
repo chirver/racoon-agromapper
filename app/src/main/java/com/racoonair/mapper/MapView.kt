@@ -92,6 +92,12 @@ class MapView(ctx: Context) : View(ctx) {
     var routeDone: Int = 0; set(v) { field = v; invalidate() }
     /** Rastro real del dron en vuelo. */
     var track: List<LatLon> = emptyList(); set(v) { field = v; invalidate() }
+    /** NDVI en vivo: imágenes colocadas según posición, altura y rumbo del dron. */
+    var ndviTiles: List<LiveNdvi.GeoTile> = emptyList(); set(v) { field = v; invalidate() }
+    var showNdvi = true; set(v) { field = v; invalidate() }
+    /** Giro extra (grados) por cómo va montada la Sequoia respecto al morro. */
+    var ndviRotOffset = 0f; set(v) { field = v; invalidate() }
+    private val ndviPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 200 }
     /** Rumbo del dron en grados (0 = norte), null si no se conoce. */
     var droneYaw: Double? = null; set(v) { field = v; invalidate() }
 
@@ -381,7 +387,22 @@ class MapView(ctx: Context) : View(ctx) {
         if (showSigpac && zoom >= SIGPAC_MIN_Z) drawOverlay(canvas, TileLayer.SIGPAC, min(SIGPAC_MAX_Z, floor(zoom).toInt()))
         // Nombres: en pantallas densas se pide un nivel menos y se pinta al doble para que se lean.
         if (showLabels) drawOverlay(canvas, TileLayer.LABELS, max(1, min(LABELS_MAX_Z, floor(zoom).toInt() - labelZoomShift)))
+        if (showNdvi && ndviTiles.isNotEmpty()) drawNdvi(canvas)
         drawLayers(canvas)
+    }
+
+    private fun drawNdvi(canvas: Canvas) {
+        for (t in ndviTiles) {
+            val s = toScreen(LatLon(t.lat, t.lon))
+            val mpp = metersPerPixel(t.lat)
+            val w = (t.widthM / mpp).toFloat(); val h = (t.heightM / mpp).toFloat()
+            if (s[0] + w < 0 || s[0] - w > width || s[1] + w < 0 || s[1] - w > height) continue
+            canvas.save()
+            canvas.translate(s[0], s[1])
+            canvas.rotate((t.yaw + ndviRotOffset).toFloat())
+            canvas.drawBitmap(t.bmp, null, RectF(-w / 2, -h / 2, w / 2, h / 2), ndviPaint)
+            canvas.restore()
+        }
     }
 
     /** Capa transparente (recintos, nombres) pedida al nivel [sz] y escalada al zoom actual. */

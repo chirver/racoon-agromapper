@@ -17,6 +17,25 @@ object LiveNdvi {
         fun mean(): Double { var s = 0.0; for (x in v) s += x; return if (v.isEmpty()) 0.0 else s / v.size }
     }
 
+    /**
+     * Una imagen NDVI colocada en el mapa: centro (posición del dron al hacer la foto), altura sobre el despegue
+     * y rumbo. Su huella en el suelo sale del campo de visión de la Sequoia (bandas 1280×960, 62° × 48,5°).
+     */
+    class GeoTile(val lat: Double, val lon: Double, val alt: Double, val yaw: Double, val bmp: Bitmap, val mean: Double?, val time: Long) {
+        val widthM get() = alt * 1.2017    // 2·tan(31°)
+        val heightM get() = alt * 0.9013   // 2·tan(24,25°)
+    }
+
+    /** Miniatura coloreada para el mapa (≤ [max] px de lado), con el fondo transparente donde no hay NDVI. */
+    fun thumb(r: Result, max: Int = 128): Bitmap? {
+        val nd = r.ndvi ?: return null
+        val full = colorize(nd, r.w, r.h)
+        val k = Math.min(1.0, max.toDouble() / Math.max(r.w, r.h))
+        if (k >= 1.0) return full
+        val sm = Bitmap.createScaledBitmap(full, Math.max(1, (r.w * k).toInt()), Math.max(1, (r.h * k).toInt()), true)
+        full.recycle(); return sm
+    }
+
     class Result(val info: String, val bands: List<Band>, val ndvi: FloatArray?, val w: Int, val h: Int, val png: File?) {
         fun ndviMean(): Double? = ndvi?.let { a -> var s = 0.0; var n = 0; for (x in a) if (!x.isNaN()) { s += x; n++ }; if (n == 0) null else s / n }
     }
