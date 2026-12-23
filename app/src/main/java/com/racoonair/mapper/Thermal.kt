@@ -12,7 +12,9 @@ import kotlin.math.min
  * cuando la paleta es ABSOLUTA (rango fijo en °C). Es una lectura aproximada (compresión del vídeo, ±2–3 °C),
  * suficiente para encontrar a una persona, un animal o un rescoldo, no para medir con certificado.
  */
-enum class ThermalPaletteMode { RELATIVE, ABSOLUTE, SEARCH }
+/** CONTRASTE: vídeo térmico en grises sin temperaturas (cámaras analógicas, p. ej. FLIR Vue): se marca lo que
+ *  destaca sobre el entorno, en niveles de gris. */
+enum class ThermalPaletteMode { RELATIVE, ABSOLUTE, SEARCH, CONTRAST }
 
 data class ThermalPrefs(
     /** Cómo se colorea el vídeo térmico. */
@@ -34,7 +36,11 @@ data class ThermalPrefs(
     /** Aviso por diferencia con el entorno (°C sobre la mediana de la imagen; 0 = no). Placas solares, noche. */
     val alertDelta: Double = 0.0,
     /** En misión: al ver un punto caliente, parar, hacer foto con la cámara del dron y seguir. */
-    val pauseOnHot: Boolean = false
+    val pauseOnHot: Boolean = false,
+    /** Contraste: true = lo caliente sale blanco («white hot»); false = negro («black hot»). */
+    val whiteHot: Boolean = true,
+    /** Contraste: niveles de gris (0–255) por encima de la mediana de la imagen para marcar un punto caliente. */
+    val lumaDelta: Int = 60
 )
 
 /** Punto caliente detectado en vuelo. */
@@ -92,6 +98,7 @@ object ThermalScan {
     private const val MAX_DIST2 = 60 * 60 * 3
 
     fun analyze(bmp: Bitmap, p: ThermalPrefs): Result {
+        if (p.mode == ThermalPaletteMode.CONTRAST) return analyzeContrast(bmp, p)
         val w = bmp.width; val h = bmp.height
         if (w < COLS || h < ROWS) return Result(null, null, false, 0, 0.5f, 0.5f)
         val px = IntArray(w)
@@ -122,7 +129,7 @@ object ThermalScan {
                         val idx = nearest(r, g, b) ?: continue
                         tv[k] = p.min + span * idx / 255.0; xs[k] = fx; ys[k] = fy; k++
                     }
-                    ThermalPaletteMode.RELATIVE -> {}
+                    ThermalPaletteMode.RELATIVE, ThermalPaletteMode.CONTRAST -> {}
                 }
             }
         }
@@ -183,6 +190,46 @@ object ThermalScan {
         val east = f * Math.sin(yaw) + r * Math.cos(yaw)
         if (Math.hypot(north, east) > 500) return null
         return LatLon(lat + north / 110540.0, lon + east / (111320.0 * Math.cos(Math.toRadians(lat))))
+    }
+
+    /**
+     * Vídeo en grises (térmica analógica): luminancia por píxel (invertida si «black hot»), mediana de la imagen
+     * y puntos que la superan en [ThermalPrefs.lumaDelta] niveles. Malla de 320×240 muestras: un objeto de
+     * 1–2 píxeles del sensor (336 o 640 de ancho) no se escapa. Los bordes (rótulos, bandas) se ignoran.
+     */
+    private fun analyzeContrast(bmp: Bitmap, p: ThermalPrefs): Result {
+        val w = bmp.width; val h = bmp.height
+        if (w < 64 || h < 48) return Result(null, null, false, 0, 0.5f, 0.5f)
+        val cols = min(320, w); val rows = min(240, h)
+        val lum = IntArray(cols * rows); val px = IntArray(w)
+        val hist = IntArray(256)
+        var k = 0
+        val x0 = (cols * 0.03).toInt(); val x1 = cols - x0; val y0 = (rows * 0.03).toInt(); val y1 = rows - y0
+        for (j in y0 until y1) {
+            bmp.getPixels(px, 0, w, 0, ((j + 0.5) * h / rows).toInt(), w, 1)
+            for (i in x0 until x1) {
+                val c = px[((i + 0.5) * w / cols).toInt()]
+                var l = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                if (!p.whiteHot) l = 255 - l
+                lum[k++] = l
+                hist[l]++
+            }
+        }
+        if (k < 200) return Result(null, null, false, 0, 0.5f, 0.5f, k)
+        fun pct(q: Double): Int { var acc = 0; val target = (k * q).toInt(); for (v in 0..255) { acc += hist[v]; if (acc > target) return v }; return 255 }
+        val median = pct(0.5); val top = pct(0.997)
+        val thr = min(255, median + p.lumaDelta)
+        var hotN = 0; var sx = 0.0; var sy = 0.0; var bx = 0.5f; var by = 0.5f; var best = -1
+        var q = 0
+        for (j in y0 until y1) for (i in x0 until x1) {
+            val l = lum[q++] and 0xFF
+            val fx = (i + 0.5f) / cols; val fy = (j + 0.5f) / rows
+            if (l > best) { best = l; bx = fx; by = fy }
+            if (l >= thr) { hotN++; sx += fx; sy += fy }
+        }
+        val hot = p.alert && top >= thr && isSpot(hotN, k)
+        return Result(null, null, hot, hotN, if (hotN > 0) (sx / hotN).toFloat() else bx, if (hotN > 0) (sy / hotN).toFloat() else by, k,
+            colors = "mediana $median · p99,7 $top · umbral $thr")
     }
 
     private fun isSpot(n: Int, valid: Int) = valid > 200 && n >= HOT_MIN_N && n.toDouble() / valid <= HOT_MAX_FRAC

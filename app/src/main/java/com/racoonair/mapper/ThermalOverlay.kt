@@ -30,7 +30,7 @@ class ThermalOverlay(ctx: Context) : View(ctx) {
         val w = width.toFloat(); val h = height.toFloat()
         val p = prefs
         // Escala de colores a la derecha
-        if (p.mode != ThermalPaletteMode.RELATIVE) {
+        if (p.mode != ThermalPaletteMode.RELATIVE && p.mode != ThermalPaletteMode.CONTRAST) {
             val bw = 12 * d; val top = 54 * d; val bottom = h - 44 * d
             if (bottom - top > 40 * d) {
                 val x = w - bw - 8 * d
@@ -64,6 +64,7 @@ class ThermalOverlay(ctx: Context) : View(ctx) {
                     append(if (r.maxC != null) tr("Máx") + " %.1f °C".format(r.maxC) else tr("Máx") + " —")
                     append("   " + tr("Centro") + " " + (r.centerC?.let { "%.1f °C".format(it) } ?: "—"))
                 }
+                ThermalPaletteMode.CONTRAST -> append(if (r.hot) tr("🔥 Punto caliente (destaca sobre el entorno)") else if (r.hotPixels > 0) tr("Zona más caliente que el entorno") else tr("Contraste: nada destacado"))
                 ThermalPaletteMode.SEARCH -> append(if (r.hotPixels > 0) trf("Puntos > %1\$s °C en imagen", "%.0f".format(p.threshold)) else trf("Nada por encima de %1\$s °C", "%.0f".format(p.threshold)))
                 else -> {}
             }

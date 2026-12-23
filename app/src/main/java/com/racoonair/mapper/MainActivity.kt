@@ -397,7 +397,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         val on = thermalActive()
         thermalOverlay.visibility = if (on) View.VISIBLE else View.GONE
         val t = Session.thermal
-        val inMission = link.telemetry.planPlaying && t.missionLock && plan?.items?.any { it.command == FlightPlan.CMD_IMAGE_START } == true
+        val inMission = t.mode != ThermalPaletteMode.CONTRAST && link.telemetry.planPlaying && t.missionLock && plan?.items?.any { it.command == FlightPlan.CMD_IMAGE_START } == true
         thermalOverlay.prefs = if (inMission) t.copy(mode = ThermalPaletteMode.ABSOLUTE, min = t.missionMin, max = t.missionMax) else t
         thermalOverlay.note = if (inMission) trf("Paleta fija de misión %1\$s–%2\$s °C", t.missionMin.toInt(), t.missionMax.toInt()) else ""
         if (!on) thermalOverlay.result = null
@@ -426,6 +426,7 @@ class MainActivity : Activity(), DroneLink.Listener {
                         val pct = if (r.valid > 0) 100.0 * r.hotPixels / r.valid else 0.0
                         thermalDiag(when {
                             r.valid < 200 -> tr("Térmica: el vídeo no tiene los colores de la paleta (¿el dron no la ha aplicado?).")
+                            pr.mode == ThermalPaletteMode.CONTRAST -> trf("Térmica (contraste): %1\$s · caliente %2\$s %% de la imagen.", r.colors, "%.1f".format(pct))
                             pr.mode == ThermalPaletteMode.ABSOLUTE && r.maxC == null -> trf("Térmica: colores de la paleta no reconocidos (%1\$s muestras válidas).", r.valid)
                             else -> trf("Térmica: lectura OK · máx %1\$s · caliente %2\$s %% de la imagen.", r.maxC?.let { "%.1f °C".format(it) } ?: "—", "%.1f".format(pct))
                         } + " [" + pr.mode.name + " · " + r.colors + "]")
@@ -454,7 +455,7 @@ class MainActivity : Activity(), DroneLink.Listener {
             return
         }
         // Dónde está el punto en el suelo: rayo desde la cámara (inclinación del gimbal + rumbo + altura).
-        val ground = link.gimbalPitch()?.let { pitch -> ThermalScan.projectToGround(drone.lat, drone.lon, t.altitude, t.yawDeg, pitch, r.hx, r.hy) }
+        val ground = link.gimbalPitch()?.let { pitch -> ThermalScan.projectToGround(drone.lat, drone.lon, t.altitude, t.yawDeg, pitch, r.hx, r.hy, link.thermalFov().first, link.thermalFov().second) }
         val pos = ground ?: drone
         // Mismo sitio que uno ya marcado: solo pita, no duplica la marca (5 m si sabemos dónde está, 25 m si no).
         val dedupe = if (ground != null) 5.0 else 25.0
@@ -535,6 +536,7 @@ class MainActivity : Activity(), DroneLink.Listener {
     }
 
     private fun thermalDialog() {
+        if (link.thermalSettings(this)) return   // térmica analógica (ArduPilot): ajustes propios
         val t = Session.thermal
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
         fun num(lbl: String, v: Double): EditText {

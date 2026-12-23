@@ -70,6 +70,10 @@ interface Link {
     fun takePhoto(): Boolean = false
     /** Inclinación actual de la cámara en grados (−90 = abajo), o null si no se sabe. */
     fun gimbalPitch(): Double? = null
+    /** Campo de visión de la térmica (horizontal, vertical, grados) para colocar los puntos en el suelo. */
+    fun thermalFov(): Pair<Double, Double> = 50.0 to 38.0
+    /** Si el enlace tiene su propio diálogo de ajustes de la térmica, lo abre y devuelve true. */
+    fun thermalSettings(ctx: android.content.Context): Boolean = false
     /** Parámetro de la controladora ya leído (ArduPilot); null si no se conoce. */
     fun param(name: String): Double? = null
 }

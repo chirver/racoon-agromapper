@@ -604,7 +604,7 @@ class AnafiLink(private val ctx: Context, override var listener: DroneLink.Liste
                 else when (pr.mode) {
                     ThermalPaletteMode.ABSOLUTE -> AbsPalette(pr.min, pr.max)
                     ThermalPaletteMode.SEARCH -> AbsPalette(pr.min, pr.max) // la paleta spot no se aplica al vídeo
-                    ThermalPaletteMode.RELATIVE -> IronPalette
+                    ThermalPaletteMode.RELATIVE, ThermalPaletteMode.CONTRAST -> IronPalette
                 }
             th.sendPalette(pal)
             th.sendRendering(object : ThermalControl.Rendering {

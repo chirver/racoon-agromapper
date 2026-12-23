@@ -36,10 +36,111 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
     @Volatile override var uploading = false; private set
     @Volatile override var missionItemEvents = 0; private set
 
-    override val supportsVideo = false
     override var videoSink: VideoSink? = null
-    override fun setVideoEnabled(on: Boolean) {}
     override val supportsGoggles: Boolean get() = false
+
+    // ---------------------------------------------------------------- vídeo por red y térmica analógica
+    // Como QGroundControl: RTSP (p. ej. la app «USB Camera» con el receptor analógico de 5,8 GHz, o cámaras
+    // SIYI/Skydroid por red) o RTP/H.264 por UDP 5600. Una térmica analógica (FLIR Vue) se analiza por contraste.
+    private val vprefs by lazy { ctx.getSharedPreferences("video", Context.MODE_PRIVATE) }
+    private var stream: StreamView? = null
+    private var videoOn = false
+    @Volatile private var mountPitch = Double.NaN
+    @Volatile private var mountAt = 0L
+    @Volatile private var attPitch = 0.0
+
+    override val supportsVideo = true
+
+    override fun createStreamView(ctx: Context): android.view.View {
+        releaseStreamView()
+        applyThermalPrefs()
+        val v = StreamView(ctx, { vprefs.getString("url", DEFAULT_URL) ?: DEFAULT_URL },
+            { val t = telemetry; if (t.lat == 500.0) null else Triple(t.lat, t.lon, t.altitude) },
+            { videoSettings(ctx) }, { log(it) })
+        stream = v
+        if (videoOn) v.start()
+        return v
+    }
+    override fun releaseStreamView() { stream?.stop(); stream = null }
+    override fun setVideoEnabled(on: Boolean) { videoOn = on; if (on) stream?.start() else stream?.stop() }
+    override fun streamAlive(): Boolean = stream?.alive() == true
+
+    override val hasThermal: Boolean get() = vprefs.getBoolean("thermal", true)
+    override val thermalView: Boolean get() = hasThermal
+    override val thermalColored: Boolean get() = true
+    override fun setThermalView(on: Boolean) {}
+    override fun applyThermalPrefs() {
+        Session.thermal = Session.thermal.copy(mode = ThermalPaletteMode.CONTRAST,
+            whiteHot = vprefs.getBoolean("white_hot", true), lumaDelta = vprefs.getInt("delta", 60),
+            alert = vprefs.getBoolean("alert", true))
+    }
+    override fun captureFrame(cb: (android.graphics.Bitmap?) -> Unit): Boolean {
+        val s = stream ?: return false
+        main.post { cb(s.capture()) }
+        return true
+    }
+    /** Inclinación de la cámara respecto al horizonte: la del gimbal si ArduPilot la comunica; si no, la de montaje
+     *  más el cabeceo del avión (cámara fija). */
+    override fun gimbalPitch(): Double? =
+        if (!mountPitch.isNaN() && System.currentTimeMillis() - mountAt < 3000) mountPitch
+        else vprefs.getFloat("tilt", -90f).toDouble() + if (vprefs.getBoolean("fixed", true)) attPitch else 0.0
+    override fun thermalFov(): Pair<Double, Double> = vprefs.getFloat("hfov", 44f).toDouble() to vprefs.getFloat("vfov", 33f).toDouble()
+    override fun thermalSettings(ctx: Context): Boolean { videoSettings(ctx); return true }
+
+    /** Fuente de vídeo y cámara (URL, térmica, polaridad, sensibilidad, montaje y campo de visión). */
+    private fun videoSettings(ctx: Context) {
+        val d = ctx.resources.displayMetrics.density
+        val box = android.widget.LinearLayout(ctx).apply { orientation = android.widget.LinearLayout.VERTICAL; setPadding((20 * d).toInt(), (8 * d).toInt(), (20 * d).toInt(), 0) }
+        fun lbl(t: String) = box.addView(android.widget.TextView(ctx).apply { text = t; textSize = 12f; setPadding(0, (8 * d).toInt(), 0, 0) })
+        fun edit(v: String, num: Boolean = false) = android.widget.EditText(ctx).apply {
+            setText(v); isSingleLine = true
+            if (num) inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+            box.addView(this)
+        }
+        fun chk(t: String, v: Boolean) = android.widget.CheckBox(ctx).apply { text = t; isChecked = v; box.addView(this) }
+        lbl(tr("Fuente de vídeo (como en QGroundControl)"))
+        val eUrl = edit(vprefs.getString("url", DEFAULT_URL) ?: DEFAULT_URL)
+        val presets = android.widget.LinearLayout(ctx)
+        fun pre(t: String, u: String) = presets.addView(android.widget.Button(ctx).apply { text = t; textSize = 11f; isAllCaps = false; setOnClickListener { eUrl.setText(u) } },
+            android.widget.LinearLayout.LayoutParams(0, -2, 1f))
+        pre(tr("USB Camera (esta tablet)"), "rtsp://127.0.0.1:8554/")
+        pre(tr("UDP 5600"), "udp://:5600")
+        pre("SIYI", "rtsp://192.168.144.25:8554/main.264")
+        box.addView(presets)
+        lbl(tr("En «USB Camera» copia la dirección RTSP que muestra al activar su servidor; si es en esta misma tablet, usa 127.0.0.1."))
+        val cTh = chk(tr("Es una cámara térmica (buscar puntos calientes)"), vprefs.getBoolean("thermal", true))
+        val cWh = chk(tr("Lo caliente sale BLANCO (desmarcar si es «black hot»)"), vprefs.getBoolean("white_hot", true))
+        val cAl = chk(tr("Avisar y marcar en el mapa"), vprefs.getBoolean("alert", true))
+        lbl(tr("Sensibilidad: niveles de gris por encima del entorno (30 = muy sensible, 90 = solo lo muy caliente)"))
+        val eDelta = edit(vprefs.getInt("delta", 60).toString(), true)
+        lbl(tr("Inclinación de la cámara (grados; −90 = mirando abajo, −45 = oblicua hacia delante). Con gimbal en ArduPilot se usa la suya."))
+        val eTilt = edit(vprefs.getFloat("tilt", -90f).let { if (it == Math.floor(it.toDouble()).toFloat()) it.toInt().toString() else it.toString() }, true)
+        val cFix = chk(tr("Cámara fija al avión (sumar su cabeceo)"), vprefs.getBoolean("fixed", true))
+        lbl(tr("Campo de visión de la cámara, horizontal × vertical (grados)"))
+        val fovRow = android.widget.LinearLayout(ctx)
+        val eH = android.widget.EditText(ctx).apply { setText(vprefs.getFloat("hfov", 44f).toInt().toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER }
+        val eV = android.widget.EditText(ctx).apply { setText(vprefs.getFloat("vfov", 33f).toInt().toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER }
+        fovRow.addView(eH, android.widget.LinearLayout.LayoutParams(0, -2, 1f)); fovRow.addView(android.widget.TextView(ctx).apply { text = " × " })
+        fovRow.addView(eV, android.widget.LinearLayout.LayoutParams(0, -2, 1f))
+        fovRow.addView(android.widget.Button(ctx).apply { text = tr("Vue 336 · 6,8 mm"); textSize = 11f; isAllCaps = false; setOnClickListener { eH.setText("44"); eV.setText("33") } })
+        box.addView(fovRow)
+        android.app.AlertDialog.Builder(ctx).setTitle(tr("🎥 Vídeo y cámara"))
+            .setView(android.widget.ScrollView(ctx).apply { addView(box) })
+            .setNegativeButton(tr("Cancelar"), null)
+            .setPositiveButton(tr("Guardar")) { _, _ ->
+                fun f(e: android.widget.EditText, def: Float) = e.text.toString().replace(',', '.').toFloatOrNull() ?: def
+                val oldUrl = vprefs.getString("url", DEFAULT_URL)
+                val url = eUrl.text.toString().trim().ifEmpty { DEFAULT_URL }
+                vprefs.edit().putString("url", url).putBoolean("thermal", cTh.isChecked).putBoolean("white_hot", cWh.isChecked)
+                    .putBoolean("alert", cAl.isChecked).putInt("delta", f(eDelta, 60f).toInt().coerceIn(10, 200))
+                    .putFloat("tilt", f(eTilt, -90f).coerceIn(-90f, 30f)).putBoolean("fixed", cFix.isChecked)
+                    .putFloat("hfov", f(eH, 44f).coerceIn(5f, 170f)).putFloat("vfov", f(eV, 33f).coerceIn(5f, 170f)).apply()
+                applyThermalPrefs()
+                if (url != oldUrl) { stream?.stop(); if (videoOn) stream?.start() }
+                log(trf("Vídeo: %1\$s · térmica %2\$s", url, if (cTh.isChecked) tr("sí") else tr("no")))
+                listener.onTelemetry(telemetry)
+            }.show()
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val writer = MavWriter()
@@ -445,7 +546,8 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
                 val hdg = m.i("hdg"); if (hdg != 65535) t.yawDeg = hdg / 100.0
             }
             "VFR_HUD" -> { t.speed = m.d("groundspeed"); if (t.yawDeg.isNaN()) t.yawDeg = m.d("heading") }
-            "ATTITUDE" -> { val y = Math.toDegrees(m.d("yaw")); t.yawDeg = (y + 360) % 360 }
+            "ATTITUDE" -> { val y = Math.toDegrees(m.d("yaw")); t.yawDeg = (y + 360) % 360; attPitch = Math.toDegrees(m.d("pitch")) }
+            "MOUNT_STATUS" -> { mountPitch = m.d("pointing_a") / 100.0; mountAt = System.currentTimeMillis() }
             "GPS_RAW_INT" -> {
                 gpsFixType = m.i("fix_type")
                 t.gpsFix = gpsFixType >= 3
@@ -884,4 +986,6 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         Crumbs.write("ardupilot: $msg")
         if (Looper.myLooper() == Looper.getMainLooper()) listener.onLog(msg) else main.post { listener.onLog(msg) }
     }
+
+    companion object { const val DEFAULT_URL = "rtsp://127.0.0.1:8554/" }
 }
