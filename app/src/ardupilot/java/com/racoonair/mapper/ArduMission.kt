@@ -19,6 +19,7 @@ object ArduMission {
     private const val NAV_WAYPOINT = 16
     private const val NAV_RTL = 20
     private const val NAV_LAND = 21
+    private const val NAV_LOITER_UNLIM = 17
     private const val NAV_TAKEOFF = 22
     private const val NAV_LOITER_TO_ALT = 31
     private const val NAV_VTOL_TAKEOFF = 84
@@ -79,11 +80,11 @@ object ArduMission {
     /**
      * [landStart]: insertar DO_LAND_START (ArduPlane solo arma con él si RTL_AUTOLAND ≠ 0).
      */
-    fun convert(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean = true, isVtol: Boolean = false): Result {
+    fun convert(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean = true, isVtol: Boolean = false, manualLand: Boolean = false): Result {
         val src = plan.items
         val native = src.firstOrNull()?.let { it.index == 0 && it.frame == F_GLOBAL && it.command == NAV_WAYPOINT } == true &&
             src.none { it.command >= 50000 || it.command == 2000 || it.command == 2001 }
-        return if (native) passThrough(plan, droneHome) else if (isVtol || plan.isVtol) fromVtol(plan, droneHome) else fromParrot(plan, droneHome, isPlane, landStart)
+        return if (native) passThrough(plan, droneHome) else if (isVtol || plan.isVtol) fromVtol(plan, droneHome) else fromParrot(plan, droneHome, isPlane, landStart, manualLand)
     }
 
     /** Plan de Mission Planner/QGC: misma lista, con la casa (ítem 0) puesta donde está el dron. */
@@ -144,7 +145,7 @@ object ArduMission {
         return Result(out, map, toAlt, notes, landSeq)
     }
 
-    private fun fromParrot(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean): Result {
+    private fun fromParrot(plan: FlightPlan, droneHome: LatLon?, isPlane: Boolean, landStart: Boolean, manualLand: Boolean = false): Result {
         val src = plan.items
         val notes = ArrayList<String>()
         val out = ArrayList<Item>(); val map = ArrayList<Int>()
@@ -164,7 +165,7 @@ object ArduMission {
                 // Lanzamiento a mano: sube a 30 m (o a la altura del plan si es menor) con 12° de cabeceo.
                 takeoffAlt = minOf(30.0, firstWpAlt)
                 add(loc(F_REL_INT, NAV_TAKEOFF, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0, takeoffAlt), firstIndex)
-                notes.add("Ala fija: añadido NAV_TAKEOFF (12°, %.0f m) para el lanzamiento a mano.".format(takeoffAlt))
+                notes.add("Ala fija: añadido NAV_TAKEOFF (12°, %.0f m) para el despegue.".format(takeoffAlt))
             } else {
                 add(loc(F_REL_INT, NAV_TAKEOFF, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, takeoffAlt), firstIndex)
                 notes.add("Añadido despegue vertical a %.0f m.".format(takeoffAlt))
@@ -179,11 +180,23 @@ object ArduMission {
             val align = approach?.let { a -> (a - 1 downTo 0).firstOrNull { src[it].command == NAV_WAYPOINT } }
             landStartAt = align ?: approach ?: -1
         }
+        // Toma manual (avión sin sensor de distancia): sin tramo bajo de aproximación ni NAV_LAND; al acabar queda
+        // dando vueltas sobre la toma a una altura segura y el piloto aterriza con la emisora.
+        val manual = isPlane && manualLand && landIdx > 0
+        val approachIdx = if (manual) (landIdx - 1 downTo 0).firstOrNull { src[it].command == NAV_WAYPOINT } ?: -1 else -1
+        val holdAlt = if (manual) maxOf(30.0, src.subList(0, landIdx).filter { it.command == NAV_WAYPOINT }.dropLast(1).lastOrNull()?.alt ?: 30.0) else 0.0
 
         var skipped = 0
         var landSeq = -1
         for ((k, it) in src.withIndex()) {
-            if (k == landStartAt) {
+            if (manual && k == approachIdx) continue
+            if (manual && it.command == NAV_LAND) {
+                if (landSeq < 0) landSeq = out.size
+                add(loc(F_REL_INT, NAV_LOITER_UNLIM, 0.0, 0.0, 0.0, 0.0, it.lat, it.lon, holdAlt), it.index)
+                notes.add("Toma manual: al terminar queda en círculos sobre la toma a %.0f m. Aterriza tú (FBWA/MANUAL).".format(holdAlt))
+                continue
+            }
+            if (k == landStartAt && !manual) {
                 landSeq = out.size
                 if (landStart) add(loc(F_REL_INT, DO_LAND_START, 0.0, 0.0, 0.0, 0.0, src[landIdx].lat, src[landIdx].lon, 0.0), it.index)
                 else notes.add("Sin DO_LAND_START (RTL_AUTOLAND = 0): ATERRIZAR salta a la secuencia de aterrizaje de la misión; un RTL por failsafe solo hace círculos sobre la casa.")

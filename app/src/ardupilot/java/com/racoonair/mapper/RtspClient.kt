@@ -19,7 +19,9 @@ import java.security.MessageDigest
  *  - «udp://:5600»: RTP/H.264 por UDP (puerto por defecto de QGC: OpenIPC, wfb-ng, Herelink…).
  * Entrega unidades de acceso Annex-B (con 00 00 00 01) y avisa de SPS/PPS.
  */
-class RtspClient(private val url: String, private val sink: Sink) {
+class RtspClient(private val url: String, private val sink: Sink,
+                 /** Ata el socket a la red por la que se llega a la cámara (enlace sin internet, p. ej. 192.168.144.x de Skydroid). */
+                 private val bind: (Socket, String) -> Unit = { _, _ -> }) : VideoSource {
 
     interface Sink {
         fun onConfig(sps: ByteArray, pps: ByteArray)
@@ -33,13 +35,13 @@ class RtspClient(private val url: String, private val sink: Sink) {
     private var socket: Socket? = null
     private var udp: DatagramSocket? = null
 
-    fun start() {
+    override fun start() {
         if (running) return
         running = true
         thread = Thread({ loop() }, "rtsp").apply { isDaemon = true; start() }
     }
 
-    fun stop() {
+    override fun stop() {
         running = false
         try { socket?.close() } catch (_: Throwable) {}
         try { udp?.close() } catch (_: Throwable) {}
@@ -93,7 +95,7 @@ class RtspClient(private val url: String, private val sink: Sink) {
         val user = u.userInfo?.substringBefore(':'); val pass = u.userInfo?.substringAfter(':', "")
         val base = "rtsp://$host:$port${u.rawPath ?: "/"}" + (u.rawQuery?.let { "?$it" } ?: "")
         sink.onStatus(trf("Vídeo: conectando a %1\$s:%2\$s…", host, port))
-        val so = Socket(); so.connect(InetSocketAddress(host, port), 5000); so.soTimeout = 10000; so.tcpNoDelay = true
+        val so = Socket(); bind(so, host); so.connect(InetSocketAddress(host, port), 5000); so.soTimeout = 10000; so.tcpNoDelay = true
         socket = so; out = so.getOutputStream(); inp = BufferedInputStream(so.getInputStream(), 1 shl 16)
         cseq = 0; session = null; authHeader = null
 

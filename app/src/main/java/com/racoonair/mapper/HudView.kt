@@ -51,6 +51,10 @@ class HudView(ctx: Context) : View(ctx) {
 
     // Datos extra del panel tipo cabina
     var battery = -1; var sats = -1; var rssi = 0; var linkQ = -1; var flown = Double.NaN
+    /** Señal del mando en % (−1 = no la hay). */
+    var rssiPct = -1
+    /** false = sobre el mapa: sin punto de casa en la imagen. */
+    var showHome = true
     /** Historias recientes (1 muestra/s) para las gráficas del panel. */
     val altHist = ArrayList<Double>(); val spdHist = ArrayList<Double>()
     /** Alto del panel inferior (lo usa la pantalla para colocar el minimapa). */
@@ -97,7 +101,7 @@ class HudView(ctx: Context) : View(ctx) {
         val rw = (w - 10 * dp - 2 * r - 16 * dp) - rx
         val homeTxt = if (home.isNaN()) "—" else if (home >= 1000) "${f(home / 1000, 2)} km" else "${f(home)} m"
         val flownTxt = if (flown.isNaN()) "—" else if (flown >= 1000) "${f(flown / 1000, 2)} km" else "${f(flown)} m"
-        val sig = if (rssi < 0) "$rssi dBm" else if (linkQ > 0) "$linkQ/5" else "—"
+        val sig = if (rssi < 0) "$rssi dBm" else if (rssiPct >= 0) "$rssiPct %" else if (linkQ > 0) "$linkQ/5" else "—"
         textBlock(c, lx, top + 8 * dp, lw, listOf(
             (if (fixedWing) tr("Aire") to "${f(air * 3.6)} km/h" else tr("V/S") to (if (vs.isNaN()) "—" else (if (vs >= 0) "+" else "") + f(vs, 1) + " m/s")),
             tr("Señal") to sig, tr("Casa") to homeTxt, tr("Recorrido") to flownTxt))
@@ -216,7 +220,7 @@ class HudView(ctx: Context) : View(ctx) {
      * estabilizado en un eje, se suma la actitud del dron en ese eje. Lente rectilínea con [hfov].
      */
     private fun drawHome(c: Canvas) {
-        if (droneLat == 500.0 || homeLat == 500.0 || heading.isNaN() || videoRect.width() <= 0f) return
+        if (!showHome || droneLat == 500.0 || homeLat == 500.0 || heading.isNaN() || videoRect.width() <= 0f) return
         val d = FlightPlan.haversine(droneLat, droneLon, homeLat, homeLon)
         if (d < 8.0 && (alt.isNaN() || alt < 5.0)) return // en casa
         val brg = GridPlanner.bearing(LatLon(droneLat, droneLon), LatLon(homeLat, homeLon))

@@ -144,7 +144,7 @@ class MainActivity : Activity(), DroneLink.Listener {
             val h = maxOf(dp(330), (resources.displayMetrics.heightPixels * 0.6).toInt())
             mapCard.getChildAt(0).visibility = View.VISIBLE
             mapCard.setPadding(dp(14), dp(10), dp(14), dp(12))
-            viewHolder.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h).apply { topMargin = dp(6) }
+            if (!::fsHolder.isInitialized || viewHolder.parent !== fsHolder) viewHolder.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h).apply { topMargin = dp(6) }
             mainFrame.addView(ScrollView(this).apply { addView(scrollRoot) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         } else {
             mainFrame.orientation = LinearLayout.HORIZONTAL
@@ -154,7 +154,7 @@ class MainActivity : Activity(), DroneLink.Listener {
             mapCard.setPadding(dp(4), dp(4), dp(4), dp(4))
             left.addView(alertBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
             left.addView(mapCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            viewHolder.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(2) }
+            if (!::fsHolder.isInitialized || viewHolder.parent !== fsHolder) viewHolder.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(2) }
             mainFrame.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 2.0f))
             // Sin el logo grande en apaisado: el espacio vertical es oro.
             for (v in listOf(headerView, connCard, missionCard, telCard, mapToolsCard, chkCard, planCard, logCard)) scrollRoot.addView(v, lp())
@@ -251,6 +251,11 @@ class MainActivity : Activity(), DroneLink.Listener {
     private lateinit var videoView: VideoView
     private lateinit var videoWait: TextView
     private lateinit var osd: TextView
+    /** HUD tipo cabina (como Racoon FreeFlight) sobre el vídeo y sobre el mapa. */
+    private lateinit var mainHud: HudView
+    private lateinit var hudBtn: Button
+    private var hudFlightStart = 0L; private var hudLastFlightMs = 0L; private var hudFlown = 0.0
+    private var hudLast: LatLon? = null; private var hudHistAt = 0L
     private lateinit var mapTab: Button
     private lateinit var videoTab: Button
     private lateinit var tabsRow: View
@@ -292,6 +297,48 @@ class MainActivity : Activity(), DroneLink.Listener {
         if (video) { link.videoSink = videoView; link.setVideoEnabled(true) }
         else { link.setVideoEnabled(false); if (link.videoSink === videoView) link.videoSink = null }
         updateOsd(link.telemetry)
+        fillHud(link.telemetry)
+    }
+
+    private fun updateHudBtn() { if (::hudBtn.isInitialized) hudBtn.text = if (prefs.getBoolean("hud_on", true)) tr("HUD: SÍ") else tr("HUD: NO") }
+
+    /** Rellena el HUD: altura, distancias, velocidades, actitud, batería, señal y, en el vídeo, la casa. */
+    private fun fillHud(t: DroneLink.Telemetry) {
+        if (!::mainHud.isInitialized) return
+        val on = prefs.getBoolean("hud_on", true) && t.connected
+        mainHud.visibility = if (on) View.VISIBLE else View.GONE
+        if (::osd.isInitialized) osd.visibility = if (on) View.GONE else View.VISIBLE
+        if (!on) return
+        val h = mainHud
+        val video = ::videoBox.isInitialized && videoBox.visibility == View.VISIBLE
+        h.showHome = video
+        h.roll = t.rollDeg; h.pitch = t.pitchDeg; h.heading = t.yawDeg
+        h.alt = t.altitude; h.gs = t.speed; h.air = t.airspeed; h.vs = t.climb
+        h.fixedWing = t.droneModel == 2 || t.droneModel == 5 || t.droneModel == 6
+        val d = dronePos(t)
+        val home = (if (t.homeLat != 500.0) LatLon(t.homeLat, t.homeLon) else null) ?: plan?.homePoint?.let { LatLon(it.lat, it.lon) }
+        h.home = if (d != null && home != null) GridPlanner.distance(d, home) else Double.NaN
+        h.droneLat = d?.lat ?: 500.0; h.droneLon = d?.lon ?: 500.0
+        h.homeLat = home?.lat ?: 500.0; h.homeLon = home?.lon ?: 500.0
+        h.camTilt = link.gimbalPitch() ?: 0.0; h.camPan = 0.0; h.stabMode = 0
+        h.hfov = if (link.hasThermal) link.thermalFov().first else 80.0
+        h.videoRect.set(0f, 0f, viewHolder.width.toFloat(), viewHolder.height.toFloat())
+        h.battery = t.battery; h.sats = t.satellites; h.rssi = t.rssi; h.rssiPct = t.rssiPct; h.linkQ = t.linkQuality
+        // Tiempo y recorrido de vuelo: en el aire con más de 2 m y moviéndose; termina al posarse.
+        val now = System.currentTimeMillis()
+        val flying = !t.altitude.isNaN() && t.altitude > 2.0 && (t.speed.isNaN() || t.speed > 0.5 || t.altitude > 5.0)
+        if (flying && hudFlightStart == 0L) { hudFlightStart = now; hudFlown = 0.0; hudLast = null; h.altHist.clear(); h.spdHist.clear() }
+        if (!flying && hudFlightStart > 0 && (t.altitude.isNaN() || t.altitude < 1.0)) { hudLastFlightMs = now - hudFlightStart; hudFlightStart = 0L }
+        if (hudFlightStart > 0 && d != null) { hudLast?.let { hudFlown += GridPlanner.distance(it, d).let { s -> if (s < 200) s else 0.0 } }; hudLast = d }
+        h.flown = if (hudFlightStart > 0 || hudLastFlightMs > 0) hudFlown else Double.NaN
+        val ms = if (hudFlightStart > 0) now - hudFlightStart else hudLastFlightMs
+        h.flightTime = if (ms > 0) "%d:%02d".format(ms / 60000, ms / 1000 % 60) else ""
+        if (now - hudHistAt >= 1000 && !t.altitude.isNaN()) {
+            hudHistAt = now
+            h.altHist.add(t.altitude); h.spdHist.add(if (t.speed.isNaN()) 0.0 else t.speed * 3.6)
+            if (h.altHist.size > 120) h.altHist.removeAt(0); if (h.spdHist.size > 120) h.spdHist.removeAt(0)
+        }
+        h.update()
     }
 
     /** Datos superpuestos al vídeo: lo imprescindible para volver a mano. */
@@ -393,6 +440,7 @@ class MainActivity : Activity(), DroneLink.Listener {
     private fun thermalActive() = link.hasThermal && link.thermalView && ::videoBox.isInitialized && videoBox.visibility == View.VISIBLE
 
     private fun updateThermalOverlay() {
+        if (Flavor.ARDUPILOT && Session.thermal.mode != ThermalPaletteMode.CONTRAST) link.applyThermalPrefs()   // térmica analógica: siempre por contraste
         if (!::thermalOverlay.isInitialized) return
         val on = thermalActive()
         thermalOverlay.visibility = if (on) View.VISIBLE else View.GONE
@@ -408,6 +456,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         override fun run() {
             scanHandler.postDelayed(this, 700)
             if (scanBusy || !thermalActive() || !link.thermalColored) return
+            if (link.streamAlive() == false) return   // sin imagen no hay nada que analizar
             val pr = thermalOverlay.prefs
             if (pr.mode == ThermalPaletteMode.RELATIVE) return
             scanBusy = link.captureFrame { bmp ->
@@ -981,6 +1030,8 @@ class MainActivity : Activity(), DroneLink.Listener {
         thermalOverlay = ThermalOverlay(this).apply { visibility = View.GONE }
         videoBox.addView(thermalOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         viewHolder.addView(videoBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        mainHud = HudView(this)
+        viewHolder.addView(mainHud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         mc.addView(viewHolder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(330)).apply { topMargin = dp(6) })
         root.addView(mc); mapCard = mc
 
@@ -991,6 +1042,8 @@ class MainActivity : Activity(), DroneLink.Listener {
         mt.addView(row(button(tr("Borrar rastro"), C_GREY) { Session.track.clear(); flightMap.track = emptyList() },
             button(tr("Compartir log"), C_GREY) { shareLastFlight() }))
         mt.addView(row(button(tr("Exportar KML"), C_GREY) { exportFlightKml() }, button(tr("🔥 Puntos calientes"), C_GREY) { hotspotsDialog() }))
+        hudBtn = button("", C_GREY) { prefs.edit().putBoolean("hud_on", !prefs.getBoolean("hud_on", true)).apply(); updateHudBtn(); fillHud(link.telemetry) }
+        mt.addView(row(hudBtn)); updateHudBtn()
         if (Flavor.FIXED_WING && !Flavor.ARDUPILOT) {
             ndviBtn = button("", C_GREY) { ndviMenu() }
             mt.addView(row(ndviBtn!!))
@@ -2024,6 +2077,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         val on = prefs.getBoolean("ndvi_live", true)
         val rot = prefs.getInt("ndvi_rot", 0)
         val items = arrayOf(
+            tr("⬇ Traer el NDVI de la Sequoia (ya en tierra)"),
             if (on) tr("Apagar NDVI en vivo durante los planes") else tr("Encender NDVI en vivo durante los planes"),
             if (flightMap.showNdvi) tr("Ocultar la capa NDVI del mapa") else tr("Mostrar la capa NDVI en el mapa"),
             trf("Girar las imágenes 90° (ahora %1\$s°)", rot),
@@ -2031,12 +2085,13 @@ class MainActivity : Activity(), DroneLink.Listener {
             tr("Qué significan los colores"))
         AlertDialog.Builder(this).setTitle(tr("🌱 NDVI en vivo")).setItems(items) { _, i ->
             when (i) {
-                0 -> { prefs.edit().putBoolean("ndvi_live", !on).apply(); (link as? DroneLink)?.liveDuringPlan = !on }
-                1 -> flightMap.showNdvi = !flightMap.showNdvi
-                2 -> { val r = (rot + 90) % 360; prefs.edit().putInt("ndvi_rot", r).apply(); flightMap.ndviRotOffset = r.toFloat()
+                0 -> onFetchNdvi()
+                1 -> { prefs.edit().putBoolean("ndvi_live", !on).apply(); (link as? DroneLink)?.liveDuringPlan = !on }
+                2 -> flightMap.showNdvi = !flightMap.showNdvi
+                3 -> { val r = (rot + 90) % 360; prefs.edit().putInt("ndvi_rot", r).apply(); flightMap.ndviRotOffset = r.toFloat()
                        onLog(trf("Imágenes NDVI giradas %1\$s° respecto al morro.", r)) }
-                3 -> { link.liveTilesClear(); flightMap.ndviTiles = emptyList(); ndviCount = 0 }
-                4 -> AlertDialog.Builder(this).setTitle(tr("🌱 Colores del NDVI")).setMessage(
+                4 -> { link.liveTilesClear(); flightMap.ndviTiles = emptyList(); ndviCount = 0 }
+                5 -> AlertDialog.Builder(this).setTitle(tr("🌱 Colores del NDVI")).setMessage(
                         tr("Rojo: suelo desnudo o planta muy débil (NDVI < 0,2).\nAmarillo: vegetación floja.\nVerde: vegetación vigorosa (NDVI > 0,8).\n\n") +
                         tr("Es una vista previa para orientarse en el campo: imágenes de baja resolución colocadas con el GPS del dron, con descuadres de algunos metros (más en los giros). El mapa bueno sale del procesado de las fotos.\n\n") +
                         tr("Si las imágenes salen giradas respecto a la parcela, usa «Girar 90°» hasta que cuadren con los lindes."))
@@ -2044,6 +2099,148 @@ class MainActivity : Activity(), DroneLink.Listener {
             }
             updateNdviBtn()
         }.show()
+    }
+
+    // ------------------------------------------------------------------ NDVI al aterrizar (fotos de la Sequoia por WiFi)
+
+    @Volatile private var ndviFetching = false
+
+    /** Baja las fotos rojo + infrarrojo del último vuelo por WiFi, calcula el NDVI y lo pinta en el mapa. */
+    private fun onFetchNdvi() {
+        if (ndviFetching || seq != null) { Toast.makeText(this, tr("Ya hay una operación con la Sequoia en curso"), Toast.LENGTH_SHORT).show(); return }
+        val fs = link.telemetry.flyingStateRaw
+        if (fs in 1..5 || fs in 7..8) {
+            AlertDialog.Builder(this).setMessage(tr("Primero aterriza: esto usa la WiFi del dron y no se debe cargar el enlace en vuelo."))
+                .setPositiveButton(tr("Entendido"), null).show(); return
+        }
+        val blue = airframeNow() == Airframe.BLUEGRASS
+        val key = if (blue) "bluegrass" else "sequoia"; val def = if (blue) "Bluegrass" else "Sequoia"
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        box.addView(label(13f).apply { text = if (blue)
+            tr("Bluegrass: las fotos se leen a través de la WiFi del dron. Déjalo encendido, en tierra y cerca. El mando puede seguir conectado por USB.")
+            else tr("Las fotos se leen por la WiFi de la Sequoia. Déjala encendida y cerca.") })
+        box.addView(label(13f).apply { text = tr("La WiFi empieza por:"); setPadding(0, dp(8), 0, 0) })
+        val ssid = android.widget.EditText(this).apply { setText(prefs.getString("${key}_ssid", def)); setTextColor(C_TEXT) }; box.addView(ssid)
+        val pass = android.widget.EditText(this).apply { hint = tr("Contraseña (vacío si no tiene)"); setText(prefs.getString("${key}_pass", "")); setTextColor(C_TEXT) }; box.addView(pass)
+        fun go(quick: Boolean) {
+            val n = ssid.text.toString().trim().ifEmpty { def }
+            prefs.edit().putString("${key}_ssid", n).putString("${key}_pass", pass.text.toString()).apply()
+            fetchNdvi(if (blue) SequoiaCam.IP_BLUEGRASS else SequoiaCam.IP, n, pass.text.toString(), quick)
+        }
+        AlertDialog.Builder(this).setTitle(tr("🌱 NDVI al aterrizar")).setView(box)
+            .setPositiveButton(tr("Rápido")) { _, _ -> go(true) }
+            .setNeutralButton(tr("Todas las fotos")) { _, _ -> go(false) }
+            .setNegativeButton(tr("Cancelar"), null).show()
+    }
+
+    private fun fetchNdvi(ip: String, ssid: String, pass: String, quick: Boolean) {
+        ndviFetching = true
+        val s = SequoiaCam.Session(applicationContext, ip)
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val txt = label(14f).apply { text = trf("Buscando la WiFi «%1\$s…»\n(la primera vez Android te pedirá aprobarla)", ssid); setPadding(dp(20), dp(12), dp(20), dp(8)) }
+        val dlg = AlertDialog.Builder(this).setTitle(tr("🌱 NDVI al aterrizar")).setView(txt).setCancelable(false)
+            .setNegativeButton(tr("Cancelar")) { _, _ -> stop.set(true) }.show()
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun say(m: String) = runOnUiThread { txt.text = m }
+        fun end(msg: String) {
+            if (!closed.compareAndSet(false, true)) return
+            runOnUiThread {
+                s.release(); ndviFetching = false
+                try { dlg.dismiss() } catch (_: Throwable) {}
+                onLog(trf("NDVI al aterrizar: %1\$s", msg)); syncNdviTiles()
+                if (canShowDialog()) AlertDialog.Builder(this).setTitle(tr("🌱 NDVI al aterrizar")).setMessage(msg).setPositiveButton("OK", null).show()
+            }
+        }
+        val job = { Thread {
+            try { end(ndviJob(s, quick, stop, ::say)) }
+            catch (_: InterruptedException) { end(tr("Cancelado. Lo que ya se había calculado queda en el mapa.")) }
+            catch (t: Throwable) { end("✘ ${t.message ?: t.javaClass.simpleName}") }
+        }.start() }
+        if ((link as? DroneLink)?.directWifi == true) job()
+        else s.connect(ssid, pass, ok = { if (stop.get()) end(tr("Cancelado.")) else job() },
+            fail = { why -> end("✘ $why\n" + trf("Comprueba que el aparato está encendido y que su WiFi empieza por «%1\$s».", ssid)) })
+    }
+
+    /** Bloqueante (hilo propio). Devuelve el resumen para la pantalla; lanza si algo impide seguir. */
+    private fun ndviJob(s: SequoiaCam.Session, quick: Boolean, stop: java.util.concurrent.atomic.AtomicBoolean, say: (String) -> Unit): String {
+        fun chk() { if (stop.get()) throw InterruptedException() }
+        fun lg(m: String) = runOnUiThread { onLog(trf("NDVI al aterrizar: %1\$s", m)) }
+        say(tr("Conectado. Leyendo la lista de fotos…"))
+        // Recién unida la red puede tardar en contestar: se reintenta unos segundos.
+        var tries = 0
+        while (true) { chk(); try { s.files(""); break } catch (t: java.io.IOException) { if (++tries >= 5) throw java.io.IOException(trf("La Sequoia no responde: %1\$s", t.message)); Thread.sleep(1500) } }
+        // Cada pasada del plan puede ser una carpeta: se leen de la más nueva hacia atrás hasta tener varios vuelos.
+        val all = ArrayList<SequoiaPhoto.Shot>()
+        for (disk in listOf("/sd", "/internal")) {
+            val dirs = try { s.files(disk).keys } catch (_: java.io.IOException) { emptySet<String>() }
+            val num = dirs.sortedByDescending { it.substringAfterLast('/').toIntOrNull() ?: -1 }
+            lg(trf("%1\$s: %2\$s carpetas", disk, num.size))
+            for (d in num.take(80)) {
+                chk(); say(trf("Leyendo la lista de fotos… %1\$s", d))
+                all.addAll(SequoiaPhoto.shots(try { s.files(d) } catch (_: java.io.IOException) { continue }))
+                if (SequoiaPhoto.flights(all).size > 4) break
+            }
+        }
+        val flights = SequoiaPhoto.flights(all).filter { it.size >= 3 }.take(4)
+        if (flights.isEmpty()) return tr("No hay fotos de rojo e infrarrojo en la Sequoia.")
+        val fmt = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.ROOT).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        var pick = 0
+        if (flights.size > 1) {
+            val latch = java.util.concurrent.CountDownLatch(1); pick = -1
+            runOnUiThread {
+                if (!canShowDialog()) { latch.countDown(); return@runOnUiThread }
+                AlertDialog.Builder(this).setTitle(tr("¿Qué vuelo? (hora de la Sequoia)"))
+                    .setItems(flights.map { trf("%1\$s · %2\$s tomas", fmt.format(java.util.Date(it[0].time * 1000)), it.size) }.toTypedArray()) { _, w -> pick = w }
+                    .setOnDismissListener { latch.countDown() }.show()
+            }
+            latch.await(); if (pick < 0) throw InterruptedException()
+        }
+        val shots = flights[pick]
+        // Posición: del GPS que la Sequoia apunta en el JPG (basta el principio del fichero).
+        for ((i, sh) in shots.withIndex()) {
+            chk(); if (i == 6 && shots.take(6).none { it.lat != null }) break
+            val p = sh.bands["RGB"]?.first ?: continue
+            if (i % 5 == 0) say(trf("Leyendo posiciones… %1\$s de %2\$s", i + 1, shots.size))
+            try { SequoiaPhoto.meta(s.download(p, 32768) { stop.get() })?.let { sh.lat = it.lat; sh.lon = it.lon } } catch (_: java.io.IOException) {}
+        }
+        lg(trf("vuelo de %1\$s: %2\$s tomas, %3\$s con GPS", fmt.format(java.util.Date(shots[0].time * 1000)), shots.size, shots.count { it.lat != null }))
+        val logs = (java.io.File(PlanStore.dir(this), "vuelos").listFiles { f -> f.name.endsWith(".csv") } ?: emptyArray())
+            .sortedByDescending { it.lastModified() }.take(30).mapNotNull { f ->
+                val d = Regex("(\\d{4})(\\d{2})(\\d{2})-(\\d{2})(\\d{2})(\\d{2})").find(f.name)?.groupValues?.drop(1)?.map { it.toInt() } ?: return@mapNotNull null
+                try { SequoiaPhoto.samples(f.readText(), SequoiaPhoto.wall(d[0], d[1], d[2], d[3], d[4], d[5])) } catch (_: Throwable) { null }
+            }
+        var loc = SequoiaPhoto.locate(shots, logs, java.util.TimeZone.getDefault().getOffset(shots[0].time * 1000) / 1000L)
+        if (loc.fixes.isEmpty()) {
+            // Sin registro de ese vuelo en esta app: GPS de las fotos y la altura del plan cargado.
+            val g = shots.filter { it.lat != null }
+            val alt = plan?.maxAltitude?.takeIf { it > 0 } ?: Session.params.altitude
+            if (g.size < 3) return tr("Las fotos no traen posición y esta app no tiene el registro de ese vuelo, así que no sé dónde colocarlas. Hay que volar con esta misma app.")
+            loc = SequoiaPhoto.Located(g.mapIndexed { i, x -> val a = g[maxOf(0, i - 1)]; val b = g[minOf(g.size - 1, i + 1)]
+                Pair(x, SequoiaPhoto.Fix(x.lat!!, x.lon!!, alt, Math.toDegrees(Math.atan2((b.lon!! - a.lon!!) * Math.cos(Math.toRadians(a.lat!!)), b.lat!! - a.lat!!)))) }, "GPS + plan")
+        }
+        val todo = if (quick) SequoiaPhoto.thin(loc.fixes) else loc.fixes.take(400)
+        lg(trf("%1\$s tomas colocadas por %2\$s; se bajan %3\$s", loc.fixes.size, loc.how, todo.size))
+        runOnUiThread { link.liveTilesClear(); ndviCount = -1; syncNdviTiles(); flightMap.showNdvi = true }
+        var ok = 0; var bad = 0; var lastErr = ""; var sum = 0.0; val t0 = System.currentTimeMillis()
+        for ((i, p) in todo.withIndex()) {
+            chk()
+            val el = (System.currentTimeMillis() - t0) / 1000.0
+            say(trf("Bajando y calculando… %1\$s de %2\$s", i + 1, todo.size) + if (i > 1) trf("\nQuedan unos %1\$s s", (el / i * (todo.size - i)).toInt()) else "")
+            try {
+                val red = s.download(p.first.bands["RED"]!!.first) { stop.get() }
+                if (SequoiaPhoto.meta(red)?.isCalibration == true) continue
+                val nd = SequoiaPhoto.ndvi(red, s.download(p.first.bands["NIR"]!!.first) { stop.get() })
+                val good = nd.v.filter { !it.isNaN() }; val mean = if (good.isEmpty()) null else good.average()
+                val tile = LiveNdvi.GeoTile(p.second.lat, p.second.lon, p.second.alt, p.second.yaw, LiveNdvi.colorize(nd.v, nd.w, nd.h), mean, System.currentTimeMillis())
+                runOnUiThread { link.liveTileAdd(tile); syncNdviTiles() }
+                ok++; sum += mean ?: 0.0
+            } catch (t: InterruptedException) { throw t }
+            catch (t: Exception) { bad++; lastErr = t.message ?: t.javaClass.simpleName; lg("✘ ${p.first.bands["RED"]?.first}: $lastErr"); if (bad >= 5 && ok == 0) throw java.io.IOException(lastErr) }
+        }
+        if (ok == 0) return trf("✘ No se pudo calcular ninguna toma: %1\$s", lastErr)
+        return trf("✔ %1\$s tomas en el mapa en %2\$s s · NDVI medio %3\$s", ok, (System.currentTimeMillis() - t0) / 1000, "%.2f".format(sum / ok)) +
+            (if (bad > 0) trf("\n⚠ %1\$s tomas fallaron: %2\$s", bad, lastErr) else "") +
+            tr("\n\nEs orientativo: sirve para comparar zonas dentro de la parcela, no como valor absoluto. Si las imágenes salen giradas, usa «Girar 90°».")
     }
 
     /** Lleva al mapa las imágenes NDVI nuevas. */
@@ -2205,7 +2402,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         if (now - lastPosLog >= 10_000 && t.lat != 500.0 && t.lat != 0.0) {
             lastPosLog = now
             // Siguiente punto con posición después del último alcanzado.
-            val next = up.items.firstOrNull { i -> i.index > t.missionItem && i.lat != 0.0 && i.command in setOf(FlightPlan.CMD_WAYPOINT, FlightPlan.CMD_LAND) }
+            val next = up.items.firstOrNull { i -> i.index > t.missionItem && i.lat != 0.0 && i.command in setOf(FlightPlan.CMD_WAYPOINT, FlightPlan.CMD_LAND, FlightPlan.CMD_LOITER_TO_ALT, FlightPlan.CMD_VTOL_LAND) }
             val d = next?.let { FlightPlan.haversine(t.lat, t.lon, it.lat, it.lon) }
             Crumbs.write("vuelo: %.6f,%.6f alt %.0f m · v %.1f m/s · siguiente #%s a %s m".format(java.util.Locale.ROOT,
                 t.lat, t.lon, t.altitude, t.speed, next?.index ?: "-", d?.let { "%.0f".format(it) } ?: "?"))
@@ -2243,6 +2440,7 @@ class MainActivity : Activity(), DroneLink.Listener {
         }
         updateFlightMap(t)
         updateOsd(t)
+        fillHud(t)
         updateAlerts(t)
         rthDiscBtn.text = tr("Si se pierde el enlace: ") + when (link.telemetry.rthOnDisconnect) {
             1 -> tr("VUELVE A CASA"); 0 -> tr("SIGUE EL PLAN"); else -> "—"

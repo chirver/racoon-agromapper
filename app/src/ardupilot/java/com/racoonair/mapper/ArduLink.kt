@@ -43,6 +43,10 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
     // Como QGroundControl: RTSP (p. ej. la app «USB Camera» con el receptor analógico de 5,8 GHz, o cámaras
     // SIYI/Skydroid por red) o RTP/H.264 por UDP 5600. Una térmica analógica (FLIR Vue) se analiza por contraste.
     private val vprefs by lazy { ctx.getSharedPreferences("video", Context.MODE_PRIVATE) }
+    /** Ajustes del planificador (despegue con ruedas, toma manual del ala fija). */
+    private val aprefs by lazy { ctx.getSharedPreferences("ajustes", Context.MODE_PRIVATE) }
+    private val wheels get() = isPlane && !isVtol && aprefs.getBoolean("fw_PLANE_wheels", false)
+    private val manualLand get() = isPlane && !isVtol && aprefs.getBoolean("fw_PLANE_manualland", false)
     private var stream: StreamView? = null
     private var videoOn = false
     @Volatile private var mountPitch = Double.NaN
@@ -65,7 +69,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
     override fun setVideoEnabled(on: Boolean) { videoOn = on; if (on) stream?.start() else stream?.stop() }
     override fun streamAlive(): Boolean = stream?.alive() == true
 
-    override val hasThermal: Boolean get() = vprefs.getBoolean("thermal", true)
+    override val hasThermal: Boolean get() = vprefs.getBoolean("thermal", false)
     override val thermalView: Boolean get() = hasThermal
     override val thermalColored: Boolean get() = true
     override fun setThermalView(on: Boolean) {}
@@ -107,8 +111,14 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         pre(tr("UDP 5600"), "udp://:5600")
         pre("SIYI", "rtsp://192.168.144.25:8554/main.264")
         box.addView(presets)
+        val presets2 = android.widget.LinearLayout(ctx)
+        fun pre2(t: String, u: String) = presets2.addView(android.widget.Button(ctx).apply { text = t; textSize = 11f; isAllCaps = false; setOnClickListener { eUrl.setText(u) } },
+            android.widget.LinearLayout.LayoutParams(0, -2, 1f))
+        pre2(tr("Skydroid T10/T12 (USB del mando)"), "t12:usb")
+        pre2(tr("Cámara Skydroid IP"), "rtsp://192.168.144.108:554/stream=0")
+        box.addView(presets2)
         lbl(tr("En «USB Camera» copia la dirección RTSP que muestra al activar su servidor; si es en esta misma tablet, usa 127.0.0.1."))
-        val cTh = chk(tr("Es una cámara térmica (buscar puntos calientes)"), vprefs.getBoolean("thermal", true))
+        val cTh = chk(tr("Es una cámara térmica (buscar puntos calientes)"), vprefs.getBoolean("thermal", false))
         val cWh = chk(tr("Lo caliente sale BLANCO (desmarcar si es «black hot»)"), vprefs.getBoolean("white_hot", true))
         val cAl = chk(tr("Avisar y marcar en el mapa"), vprefs.getBoolean("alert", true))
         lbl(tr("Sensibilidad: niveles de gris por encima del entorno (30 = muy sensible, 90 = solo lo muy caliente)"))
@@ -180,7 +190,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
 
     override fun connect(choice: ConnectChoice) {
         if (isConnected || connecting) return
-        if (choice == ConnectChoice.ARDUPILOT_BT) { connectBt(); return }
+        if (choice == ConnectChoice.ARDUPILOT_BT) { btRetries = 0; connectBt(); return }
         try { connectUsb(choice) } catch (t: Throwable) {
             connecting = false; telemetry.connection = "desconectado"; changed()
             log("⛔ USB: ${t.javaClass.simpleName}: ${t.message}. Si es el cable del mando Skydroid, ese USB es el VÍDEO: la telemetría va por Bluetooth (elige «ArduPilot · Bluetooth»).")
@@ -455,10 +465,17 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         port = null
     }
 
+    private var btRetries = 0
     private fun lostLink(why: String) {
         if (tx == null) return
         log("Enlace perdido: $why")
+        val wasBt = btSocket != null || gatt != null
         disconnect()
+        if (wasBt && Session.btAddress != null && btRetries < 10) {
+            btRetries++
+            log("Bluetooth: reconectando (intento $btRetries de 10)…")
+            main.postDelayed({ if (!isConnected && !connecting) connectBt() }, 2000)
+        }
     }
 
     private fun send(name: String, f: Map<String, Any>) {
@@ -521,10 +538,13 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
             val newArmed = (m.i("base_mode") and 0x80) != 0
             if (newMode != customMode && customMode >= 0) log("Modo: ${modeName(newMode)}")
             if (newArmed != armed && !first) log(if (newArmed) "ARMADO" else "Desarmado")
+            if (armed && !newArmed && !first && isPx4 && modeName(newMode) == "AUTO")
+                main.postDelayed({ if (!armed && modeName(customMode) == "AUTO") { setMode("LOITER"); log("En tierra: PX4 pasa a Hold para que no quede la misión lista para despegar.") } }, 1500)
             customMode = newMode; armed = newArmed
             // Un QuadPlane que se anuncia como avión (Q_OPTIONS) se reconoce al llegar Q_ENABLE.
             if (!first) telemetry.droneModel = if (isVtol) 6 else if (isPlane) 5 else 4
             if (first) {
+                btRetries = 0
                 isConnected = true; connecting = false
                 telemetry.connected = true; telemetry.droneLinked = true
                 telemetry.droneModel = if (isVtol) 6 else if (isPlane) 5 else 4
@@ -545,8 +565,16 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
                 t.altitude = m.d("relative_alt") / 1000.0
                 val hdg = m.i("hdg"); if (hdg != 65535) t.yawDeg = hdg / 100.0
             }
-            "VFR_HUD" -> { t.speed = m.d("groundspeed"); if (t.yawDeg.isNaN()) t.yawDeg = m.d("heading") }
-            "ATTITUDE" -> { val y = Math.toDegrees(m.d("yaw")); t.yawDeg = (y + 360) % 360; attPitch = Math.toDegrees(m.d("pitch")) }
+            "VFR_HUD" -> { t.speed = m.d("groundspeed"); t.airspeed = m.d("airspeed"); t.climb = m.d("climb"); if (t.yawDeg.isNaN()) t.yawDeg = m.d("heading") }
+            "ATTITUDE" -> { val y = Math.toDegrees(m.d("yaw")); t.yawDeg = (y + 360) % 360; attPitch = Math.toDegrees(m.d("pitch"))
+                t.pitchDeg = attPitch; t.rollDeg = Math.toDegrees(m.d("roll")) }
+            "RC_CHANNELS" -> {
+                // RSSI del receptor (0–254; 255 = no lo da): el del mando Skydroid/FrSky. Sin radio SiK, también calidad.
+                val r = m.i("rssi")
+                t.rssiPct = if (r in 0..254) Math.round(r * 100.0 / 254).toInt() else -1
+                if (t.rssiPct >= 0 && System.currentTimeMillis() - lastRadio > 5000)
+                    t.linkQuality = when { t.rssiPct >= 80 -> 5; t.rssiPct >= 60 -> 4; t.rssiPct >= 40 -> 3; t.rssiPct >= 20 -> 2; else -> 1 }
+            }
             "MOUNT_STATUS" -> { mountPitch = m.d("pointing_a") / 100.0; mountAt = System.currentTimeMillis() }
             "GPS_RAW_INT" -> {
                 gpsFixType = m.i("fix_type")
@@ -559,15 +587,18 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
             "EXTENDED_SYS_STATE" -> landedState = m.i("landed_state")
             "EKF_STATUS_REPORT" -> ekfFlags = m.i("flags")
             "STATUSTEXT" -> onStatusText(m)
+            // missionItem = último ítem del plan ALCANZADO (como en Parrot). MISSION_CURRENT da el siguiente; PX4
+            // repite MISSION_ITEM_REACHED varias veces por segundo: solo se avanza, nunca se retrocede ni se repite.
             "MISSION_CURRENT" -> {
                 val seq = m.i("seq")
-                val item = seqToItem.getOrNull(seq) ?: -1
-                if (item >= 0 && item != t.missionItem && planActive()) { t.missionItem = item; missionItemEvents++ }
+                val item = seqToItem.getOrNull(seq - 1) ?: -1
+                if (item > t.missionItem && planActive()) { t.missionItem = item; missionItemEvents++ }
             }
             "MISSION_ITEM_REACHED" -> {
-                val item = seqToItem.getOrNull(m.i("seq")) ?: -1
-                if (item >= 0) { t.missionItem = item; missionItemEvents++ }
-                if (m.i("seq") == missionCount - 1 && missionCount > 0) log("Misión: último punto alcanzado.")
+                val seq = m.i("seq")
+                val item = seqToItem.getOrNull(seq) ?: -1
+                if (item > t.missionItem) { t.missionItem = item; missionItemEvents++ }
+                if (seq == missionCount - 1 && missionCount > 0 && !lastReachedLogged) { lastReachedLogged = true; log("Misión: último punto alcanzado.") }
             }
             "PARAM_VALUE" -> {
                 val id = m.s("param_id")
@@ -818,6 +849,24 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
     private fun startPlane() {
         val minAcc = params["TKOFF_THR_MINACC"]
         if (minAcc == null) { log("Leyendo parámetros del avión… vuelve a pulsar INICIAR en unos segundos."); requestStreams(); return }
+        val flying = armed && !telemetry.altitude.isNaN() && telemetry.altitude > 15.0
+        if (flying) {
+            log("Ya en el aire: AUTO. Se salta el despegue y empieza el plan.")
+            setMode("AUTO"); return
+        }
+        if (wheels) {
+            if (minAcc > 0.0) log("⚠ Despegue con ruedas y TKOFF_THR_MINACC = ${minAcc.toInt()}: el motor no arrancará hasta notar un empujón. Para pista ponlo a 0 (Mission Planner).")
+            log("Inicio con ruedas: AUTO → armar. El avión debe estar EN LA PISTA, de cara al viento y con espacio por delante: el motor arranca al armar.")
+            setMode("AUTO")
+            main.postDelayed({
+                if (modeName(customMode) != "AUTO") { log("⛔ No entra en AUTO. No se arma."); return@postDelayed }
+                command(400, 1.0, onAck = { r ->
+                    if (r != 0) log("⛔ No se pudo armar (${ACK_TXT.getOrElse(r) { "$r" }}). Revisa los mensajes PreArm.")
+                    else log("Armado en AUTO: carrera de despegue.")
+                })
+            }, 1200)
+            return
+        }
         if (minAcc <= 0.0) {
             log("⛔ TKOFF_THR_MINACC = 0: al armar en AUTO el motor arrancaría A FONDO en la mano. Pon TKOFF_THR_MINACC = 15 y TKOFF_THR_DELAY = 2 (Mission Planner) para el lanzamiento a mano.")
             return
@@ -834,6 +883,7 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
     }
 
     @Volatile private var pausedByApp = false
+    @Volatile private var lastReachedLogged = false
 
     override fun pauseMission() {
         if (!armed) return
@@ -853,6 +903,12 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
 
     override fun land() {
         if (isVtol) {
+            if (missionUploaded && landSeq > 0 && isPx4) {
+                // PX4 no admite la orden 224: el mensaje MISSION_SET_CURRENT y modo Misión.
+                send("MISSION_SET_CURRENT", mapOf("target_system" to tSys, "target_component" to tComp, "seq" to landSeq))
+                setMode("AUTO"); log("Aterrizando: espiral sobre la toma y bajada vertical (PX4).")
+                return
+            }
             if (missionUploaded && landSeq > 0) {
                 // Al final de la misión: espiral de bajada sobre la toma y aterrizaje vertical.
                 command(224, landSeq.toDouble(), onAck = { r ->
@@ -910,12 +966,12 @@ class ArduLink(private val ctx: Context, @Volatile override var listener: DroneL
         val home = if (telemetry.homeLat != 500.0) LatLon(telemetry.homeLat, telemetry.homeLon)
                    else if (telemetry.lat != 500.0) LatLon(telemetry.lat, telemetry.lon) else null
         val landStart = (params["RTL_AUTOLAND"] ?: 0.0) > 0.0
-        var conv = try { ArduMission.convert(plan, home, isPlane, landStart, isVtol) } catch (t: Throwable) { log("⛔ ${t.message}"); done(false); return }
+        var conv = try { ArduMission.convert(plan, home, isPlane, landStart, isVtol, manualLand) } catch (t: Throwable) { log("⛔ ${t.message}"); done(false); return }
         conv.notes.forEach { log(it) }
         val homeLL = home ?: plan.homePoint?.let { LatLon(it.lat, it.lon) } ?: LatLon(telemetry.lat, telemetry.lon)
         if (isPx4) conv = ArduMission.forPx4(conv, homeLL)
         mission = conv.items; seqToItem = conv.seqToItem; landSeq = conv.landSeq; missionCount = mission.size; takeoffAlt = conv.takeoffAlt
-        missionUploaded = false
+        missionUploaded = false; lastReachedLogged = false
         uploading = true; uploadDone = done; uploadStarted = System.currentTimeMillis(); lastReq = uploadStarted; countSends = 1
         log("Subiendo misión: $missionCount ítems (${if (isPx4) "PX4" else if (isPlane) "ArduPlane" else "ArduCopter"})…")
         sendCount()

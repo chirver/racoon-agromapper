@@ -137,6 +137,9 @@ class FlightPlan private constructor(val text: String, val items: List<Item>) {
         var prev = homePoint?.let { doubleArrayOf(it.lat, it.lon) } ?: doubleArrayOf(wps[0].lat, wps[0].lon)
         for (w in wps) { len += haversine(prev[0], prev[1], w.lat, w.lon); prev = doubleArrayOf(w.lat, w.lon) }
         homePoint?.let { len += haversine(prev[0], prev[1], it.lat, it.lon) }
+        // Avión / VTOL: vuela a la velocidad del plan (DO_CHANGE_SPEED) sin pararse en los puntos.
+        val v = items.firstOrNull { it.command == CMD_CHANGE_SPEED && it.p2 >= 10.0 }?.p2
+        if (v != null) return len / v / 60.0 + (if (isVtol) 1.7 else 1.0)
         return (len / 7.0 + wps.size * 6.0) / 60.0 + 1.0 // +1 min de despegue y aterrizaje
     }
 

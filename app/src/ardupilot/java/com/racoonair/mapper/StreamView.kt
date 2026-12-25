@@ -31,7 +31,9 @@ import java.nio.ByteBuffer
  * Botones: 📷 foto con posición, ⏺ grabar, ⚙ fuente de vídeo y cámara.
  */
 class StreamView(ctx: Context, private val url: () -> String, private val pos: () -> Triple<Double, Double, Double>?,
-                 private val onSettings: () -> Unit, private val log: (String) -> Unit) : FrameLayout(ctx), RtspClient.Sink {
+                 private val onSettings: () -> Unit, private val log: (String) -> Unit,
+                 /** Rellena el HUD con la telemetría (null = sin HUD). */
+                 private val hudFill: ((HudView) -> Unit)? = null) : FrameLayout(ctx), RtspClient.Sink {
 
     private val main = Handler(Looper.getMainLooper())
     private val tex = TextureView(ctx)
@@ -40,11 +42,12 @@ class StreamView(ctx: Context, private val url: () -> String, private val pos: (
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var sps: ByteArray? = null; private var pps: ByteArray? = null
-    private var client: RtspClient? = null
+    private var client: VideoSource? = null
     @Volatile var lastFrameAt = 0L; private set
     private var vw = 0; private var vh = 0
     private val lock = Any()
     private val dp = resources.displayMetrics.density
+    val hud = HudView(ctx)
 
     // Grabación (H.264 tal cual, sin recomprimir)
     private var muxer: MediaMuxer? = null
@@ -75,12 +78,60 @@ class StreamView(ctx: Context, private val url: () -> String, private val pos: (
         recBtn = b("⏺") { if (muxer == null) startRec() else stopRec() }
         col.addView(recBtn, lp)
         col.addView(b("⚙") { onSettings() }, lp)
-        addView(col, LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = (6 * dp).toInt() })
+        addView(hud, LayoutParams(-1, -1))
+        hud.visibility = GONE
+        addView(col, LayoutParams(-2, -2, Gravity.END or Gravity.TOP).apply { rightMargin = (6 * dp).toInt(); topMargin = (6 * dp).toInt() })
+    }
+
+    // ------------------------------------------------------------------ HUD (como en Racoon FreeFlight)
+    private val hudTick = object : Runnable {
+        override fun run() {
+            val f = hudFill
+            if (f != null && hudOn) {
+                hud.visibility = VISIBLE
+                hud.videoRect.set(videoRect())
+                hud.recTime = if (muxer != null && recStart > 0) mmss(System.currentTimeMillis() - recStart) else ""
+                try { f(hud) } catch (_: Throwable) {}
+                hud.update()
+            } else hud.visibility = GONE
+            main.postDelayed(this, 250)
+        }
+    }
+    @Volatile var hudOn = true
+    private var recStart = 0L
+    private fun mmss(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
+    /** Zona de la vista que ocupa la imagen (la casa se dibuja en ella). */
+    private fun videoRect(): android.graphics.RectF {
+        if (vw <= 0 || vh <= 0 || width == 0) return android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat())
+        val k = Math.min(width.toFloat() / vw, height.toFloat() / vh)
+        val w = vw * k; val h = vh * k
+        return android.graphics.RectF((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
+    }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); main.removeCallbacks(hudTick); main.post(hudTick) }
+    override fun onDetachedFromWindow() { main.removeCallbacks(hudTick); super.onDetachedFromWindow() }
+
+    /** Red por la que se llega a [host]: la que tenga una dirección en su misma subred. */
+    private fun bindTo(so: java.net.Socket, host: String) {
+        try {
+            val target = java.net.InetAddress.getByName(host) as? java.net.Inet4Address ?: return
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            for (n in cm.allNetworks) {
+                val lp = cm.getLinkProperties(n) ?: continue
+                for (la in lp.linkAddresses) {
+                    val a = la.address as? java.net.Inet4Address ?: continue
+                    val pl = la.prefixLength.coerceIn(1, 32)
+                    val mask = -1 shl (32 - pl)
+                    fun i(x: java.net.Inet4Address) = java.nio.ByteBuffer.wrap(x.address).int
+                    if ((i(a) and mask) == (i(target) and mask)) { n.bindSocket(so); return }
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     fun start() {
         if (client != null) return
-        client = RtspClient(url(), this).also { it.start() }
+        val u = url()
+        client = (if (u.startsWith("t12", true)) T12Video(context, this) else RtspClient(u, this, ::bindTo)).also { it.start() }
     }
 
     fun stop() {
@@ -98,7 +149,12 @@ class StreamView(ctx: Context, private val url: () -> String, private val pos: (
 
     // ------------------------------------------------------------------ RtspClient.Sink
 
-    override fun onStatus(msg: String) { main.post { status.visibility = VISIBLE; status.text = msg }; Crumbs.write(msg) }
+    private var fails = 0
+    override fun onStatus(msg: String) {
+        main.post { status.visibility = VISIBLE; status.text = msg }
+        val retry = msg.contains("—") || msg.contains("conectando")
+        if (!retry) { fails = 0; Crumbs.write(msg) } else if (fails++ % 40 == 0) Crumbs.write(msg)
+    }
 
     override fun onConfig(sps: ByteArray, pps: ByteArray) {
         synchronized(lock) {
@@ -219,7 +275,7 @@ class StreamView(ctx: Context, private val url: () -> String, private val pos: (
                 fmt.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1) + sp))
                 fmt.setByteBuffer("csd-1", ByteBuffer.wrap(byteArrayOf(0, 0, 0, 1) + pp))
                 track = m.addTrack(fmt); m.start()
-                muxer = m; recFile = f; recT0 = -1; waitKey = true
+                muxer = m; recFile = f; recT0 = -1; waitKey = true; recStart = System.currentTimeMillis()
                 main.post { recBtn.text = "⏹"; (recBtn.background as? GradientDrawable)?.setColor(0xCCE53935.toInt()) }
                 log(tr("⏺ Grabando vídeo…"))
             } catch (t: Throwable) { log(trf("Grabar: %1\$s", t.message)) }

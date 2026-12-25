@@ -272,8 +272,8 @@ class GridResult(
         get() = if (fw != null)
             // Ala fija: todo a crucero; cada giro ≈ media vuelta de radio 40 m; final y toma ≈ 60 s.
             (transitLength + surveyLength + landingLength + omegaExtra) / FixedWing.CRUISE +
-                passes.size * Math.PI * FixedWing.TURN_RADIUS / FixedWing.CRUISE + 60.0 +
-                (if (FixedWing.VTOL) 90.0 else 0.0) // despegue, transiciones y bajada vertical
+                (1 until passes.size).count { omegas.getOrElse(it) { emptyList() }.isEmpty() } * Math.PI * FixedWing.TURN_RADIUS / FixedWing.CRUISE +
+                (if (FixedWing.VTOL) 100.0 else 60.0) // VTOL: despegue, transición, espiral y toma (Swan K1 25-12: ~100 s)
         else params.altitude / 2.5 + transitLength / GridPlanner.TRANSIT_SPEED +
             surveyLength / effectiveSpeed + passes.size * 2 * 4.0 + params.altitude / 1.5
 

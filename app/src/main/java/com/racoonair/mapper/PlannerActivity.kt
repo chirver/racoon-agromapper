@@ -753,6 +753,14 @@ class PlannerActivity : Activity(), MapView.Listener {
         box.addView(v1); box.addView(v2); box.addView(v3)
         val (v5, e5) = field(tr("Velocidad mínima en misión (m/s)"), fmt(pr.minSpeed), tr("si la cámara no llega a las fotos, las pasadas se vuelan más despacio, nunca por debajo de esta"))
         box.addView(v5)
+        var cWheels: android.widget.CheckBox? = null; var cManual: android.widget.CheckBox? = null
+        if (!isVtol) {
+            cWheels = android.widget.CheckBox(this).apply { text = tr("Despega con ruedas (pista), no a mano"); setTextColor(C_TEXT); isChecked = prefs.getBoolean("fw_PLANE_wheels", false) }
+            cManual = android.widget.CheckBox(this).apply { text = tr("Aterrizo yo: al acabar, círculos sobre la toma a ≥30 m"); setTextColor(C_TEXT); isChecked = prefs.getBoolean("fw_PLANE_manualland", false) }
+            box.addView(cWheels); box.addView(cManual)
+            box.addView(TextView(this).apply { setTextColor(C_DIM); textSize = 12f
+                text = tr("Con ruedas el motor arranca al armar (TKOFF_THR_MINACC = 0): ten el avión en la pista y de cara al viento. Sin sensor de distancia la toma automática mide la altura con el barómetro: marca «Aterrizo yo» hasta que la hayas probado.") })
+        }
         var e4: EditText? = null
         if (isVtol) { val (v4, ee) = field(tr("Altura de transición (m)"), fmt(pr.vtolAlt), tr("despega y aterriza en vertical hasta aquí")); box.addView(v4); e4 = ee }
         // Con el avión conectado: radio a partir de su crucero y su alabeo máximo (r = v² / (g·tan φ)), con un 30 % de margen.
@@ -784,6 +792,8 @@ class PlannerActivity : Activity(), MapView.Listener {
                 num(e3)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "minutes", it.coerceIn(5.0, 120.0).toFloat()) }
                 e4?.let { num(it) }?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "vtolalt", it.coerceIn(15.0, 60.0).toFloat()) }
                 num(e5)?.takeIf { it.isFinite() }?.let { ed.putFloat(k + "minspeed", it.coerceIn(8.0, 25.0).toFloat()) }
+                cWheels?.let { ed.putBoolean("fw_PLANE_wheels", it.isChecked) }
+                cManual?.let { ed.putBoolean("fw_PLANE_manualland", it.isChecked) }
                 ed.apply(); applyProfile(); recompute()
             }.create()
         dlg.show()

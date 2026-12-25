@@ -26,6 +26,11 @@ import kotlin.math.tan
  */
 object SequoiaCam {
     const val IP = "192.168.47.1"
+    /**
+     * En la Bluegrass el dron le apaga la WiFi a la Sequoia, pero su web se ve a través de la WiFi del propio dron
+     * en esta dirección (manual de la Bluegrass, «Via the Sequoia Web interface»).
+     */
+    const val IP_BLUEGRASS = "192.168.42.2"
     /** Campo de visión vertical de las cámaras mono según la propia web de la Sequoia. */
     const val VFOV_DEG = 50.1
 
@@ -33,7 +38,7 @@ object SequoiaCam {
     fun gpsDistance(altM: Double, frontOverlap: Double): Double =
         max(5.0, (1 - frontOverlap) * 2 * altM * tan(Math.toRadians(VFOV_DEG / 2)))
 
-    class Session(private val ctx: Context) {
+    class Session(private val ctx: Context, private val ip: String = IP) {
         private val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         private var cb: ConnectivityManager.NetworkCallback? = null
         @Volatile var network: Network? = null
@@ -67,7 +72,7 @@ object SequoiaCam {
         }
 
         private fun http(method: String, path: String, body: JSONObject? = null): JSONObject {
-            val u = URL("http://$IP$path")
+            val u = URL("http://$ip$path")
             val c = (network?.openConnection(u) ?: u.openConnection()) as HttpURLConnection
             c.connectTimeout = 5000; c.readTimeout = 8000; c.requestMethod = method
             c.useCaches = false
@@ -85,6 +90,32 @@ object SequoiaCam {
         }
 
         fun get(path: String) = http("GET", path)
+
+        /** Ficheros (o carpetas) de una ruta: {"/sd/0002/IMG_…_NIR.TIF": bytes, …}. */
+        fun files(path: String): Map<String, Long> {
+            val o = get("/file$path"); val m = HashMap<String, Long>()
+            for (k in o.keys()) if (k.startsWith("/")) m[k] = o.optLong(k, 0)
+            return m
+        }
+
+        /** Baja un fichero entero, o solo sus primeros [max] bytes (para leer los metadatos de un JPG). */
+        fun download(path: String, max: Int = Int.MAX_VALUE, cancelled: () -> Boolean = { false }): ByteArray {
+            val u = URL("http://$ip/download$path")
+            val c = (network?.openConnection(u) ?: u.openConnection()) as HttpURLConnection
+            c.connectTimeout = 5000; c.readTimeout = 15000; c.useCaches = false
+            try {
+                if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode} $path")
+                val out = java.io.ByteArrayOutputStream(if (max < 1_000_000) max else 2_600_000); val buf = ByteArray(65536)
+                c.inputStream.use { i ->
+                    while (out.size() < max) {
+                        if (cancelled()) throw InterruptedException()
+                        val n = i.read(buf, 0, minOf(buf.size, max - out.size())); if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+                return out.toByteArray()
+            } finally { c.disconnect() }
+        }
         fun post(body: JSONObject) = http("POST", "/config", body)
 
         /** [state]: «armed» = captura en marcha, «stopped» = parada, «» = sin cambio. */
@@ -100,7 +131,7 @@ object SequoiaCam {
             fun line(s: String) { l.add(s); Crumbs.write("sequoia: $s") }
             try {
                 get("/status")
-                line(trf("✔ Sequoia responde (%1\$s)", IP))
+                line(trf("✔ Sequoia responde (%1\$s)", ip))
             } catch (t: Throwable) { line(trf("✘ La Sequoia no responde: %1\$s", t.message)); return Report(false, l) }
             try {
                 if (get("/capture").optString("capture") != "stopped") {

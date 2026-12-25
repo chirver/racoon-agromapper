@@ -78,6 +78,14 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
         var lon: Double = 500.0,
         var speed: Double = Double.NaN,
         var yawDeg: Double = Double.NaN,
+        /** Actitud (grados) para el horizonte del HUD. */
+        var rollDeg: Double = Double.NaN,
+        var pitchDeg: Double = Double.NaN,
+        /** Velocidad del aire y vertical (m/s), si el aparato las da. */
+        var airspeed: Double = Double.NaN,
+        var climb: Double = Double.NaN,
+        /** Señal del mando en % (RC RSSI); −1 = no la da. */
+        var rssiPct: Int = -1,
         /** Calidad del enlace 1 (a punto de perderse) … 5 (muy buena); -1 sin dato. */
         var linkQuality: Int = -1,
         /** RSSI del enlace dron-mando en dBm; 0 sin dato. */
@@ -202,6 +210,7 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
         // «en curso» NO se traduce aquí: la app lo compara; se traduce al mostrarlo.
         private val NAV_HOME = arrayOf(tr("disponible"), "en curso", tr("no disponible"), tr("pendiente"))
         private val LIST_KEYS = setOf(
+            "ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_RADIOMETRICCALIBSTATUS",
             "ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_RADIOMETRICCALIBRESULT",
             "ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_SESSIONSTATECHANGED",
             "ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_LIVESTITCHMASKCHANGED",
@@ -209,6 +218,16 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
             "ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_LIVESTITCHPICTURESINPROGRESSNUMBERCHANGED",
             "ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_ACCESSORYSTATE_CONNECTEDACCESSORIES",
             "ARCONTROLLER_DICTIONARY_KEY_COMMON_COMMONSTATE_MASSSTORAGECONTENT")
+        /** Eventos que llegan por el canal con acuse (el de la Sequoia); los de posición o actitud van por otro hilo. */
+        private val ACK_KEYS = setOf(
+            "ARCONTROLLER_DICTIONARY_KEY_COMMON_COMMONSTATE_BATTERYSTATECHANGED",
+            "ARCONTROLLER_DICTIONARY_KEY_COMMON_MAVLINKSTATE_MISSIONITEMEXECUTED",
+            "ARCONTROLLER_DICTIONARY_KEY_COMMON_MAVLINKSTATE_MAVLINKFILEPLAYINGSTATECHANGED",
+            "ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_FLYINGSTATECHANGED",
+            "ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_GPSSTATE_NUMBEROFSATELLITECHANGED",
+            "ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_RADIOMETRICCALIBRESULT",
+            "ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_RADIOMETRICCALIBSTATUS")
+        private const val LIVE_ROOT = "/internal_000"
         private val NAV_HOME_REASON = arrayOf(tr("pedido por el usuario"), tr("enlace perdido"), tr("BATERÍA BAJA"), tr("terminado"), tr("detenido"), tr("desactivado por el dron"), tr("activado por el dron"))
         private val ALERTS = arrayOf(tr("sin alerta"), tr("emergencia"), tr("corte de motores"), tr("BATERÍA CRÍTICA"), tr("batería baja"), tr("inclinación excesiva"))
         private val SENSORS = arrayOf("IMU", tr("Barómetro"), tr("Ultrasonidos"), "GPS", tr("Magnetómetro"), tr("Cámara vertical"))
@@ -295,6 +314,7 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
     }
 
     override fun disconnect() {
+        liveGen++; liveReadDue = false
         val c = controller
         if (c == null) {
             if (connecting) log(tr("Conexión en curso; espera unos segundos y vuelve a pulsar."))
@@ -411,7 +431,13 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
         }
         check(tr("App pilotando"), c.sendControllerIsPiloting(1.toByte()))
         // NDVI en vivo: sesión nueva en la Sequoia con vista en vivo (rojo + NIR), como Pix4Dfields.
-        if (liveDuringPlan && telemetry.sequoiaSeen && controller?.featureSequoiaCam != null) { tiles.clear(); liveNdviStart() }
+        // La Bluegrass lo admite desde la 4.6.3: con un firmware anterior solo se cargaría el enlace para nada.
+        if (liveDuringPlan && telemetry.sequoiaSeen && controller?.featureSequoiaCam != null) {
+            tiles.clear()
+            if (drone == ARDISCOVERY_PRODUCT_ENUM.ARDISCOVERY_PRODUCT_CHIMERA && olderThan(droneFw, 4, 6, 3))
+                log(trf("NDVI en vivo: el firmware %1\$s del dron no lo admite (hace falta 4.6.3). Al aterrizar: 🌱 → «Traer el NDVI de la Sequoia».", droneFw))
+            else liveNdviStart()
+        }
         check(tr("INICIAR plan"), c.sendMavlinkStart(REMOTE_PLAN_NAME, ARCOMMANDS_COMMON_MAVLINK_START_TYPE_ENUM.ARCOMMANDS_COMMON_MAVLINK_START_TYPE_FLIGHTPLAN))
     }
 
@@ -448,8 +474,19 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
     private val tiles = java.util.concurrent.CopyOnWriteArrayList<LiveNdvi.GeoTile>()
     override val liveTiles: List<LiveNdvi.GeoTile> get() = tiles
     override fun liveTilesClear() { tiles.clear() }
+    override fun liveTileAdd(t: LiveNdvi.GeoTile) { tiles.add(t); if (tiles.size > 400) tiles.removeAt(0) }
+    /** El móvil ya está en la WiFi del dron (sin mando). */
+    val directWifi get() = controller != null && (mode == Mode.BLUEGRASS_WIFI || mode == Mode.DISCO_WIFI)
     /** Abrir la vista en vivo de la Sequoia al iniciar un plan (NDVI pintándose en el mapa). */
     @Volatile var liveDuringPlan = true
+    /** Versión de firmware que dice tener el dron («» = no la ha dicho). */
+    @Volatile private var droneFw = ""
+    private fun olderThan(v: String, vararg min: Int): Boolean {
+        val p = Regex("\\d+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
+        if (p.size < 2) return false
+        for (i in min.indices) { val x = p.getOrElse(i) { 0 }; if (x != min[i]) return x < min[i] }
+        return false
+    }
 
     /** Abre una sesión en la Sequoia: crea carpeta nueva en su tarjeta y deja disponible la vista en vivo. */
     override fun liveNdviStart() {
@@ -457,13 +494,118 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
         if (sc == null) { log(tr("La Sequoia no está disponible en este dron/conexión.")); return }
         val name = "racoon_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(java.util.Date())
         log(trf("Vista en vivo: abriendo sesión «%1\$s» en la Sequoia (id %2\$s)…", name, sequoiaId))
+        livePath = null; lastLiveId = -1; liveSession = name; liveByFtp = false; liveSig = ""
+        liveStored.clear(); liveScanDone.clear(); liveScanSeen = null
         check(tr("Abrir sesión de la Sequoia"), sc.sendOpenSession(sequoiaId.toByte(), name))
+        liveWatch(++liveGen, System.currentTimeMillis())
+    }
+
+    // Vigilancia de la vista en vivo: no depende de que el SDK avise.
+    private var liveGen = 0
+    @Volatile private var liveReadDue = false
+    private val liveSeenKeys = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    private var liveSig = ""
+    @Volatile private var liveByFtp = false
+    @Volatile private var liveScanning = false
+    /** Imágenes que ya estaban en el dron al empezar a mirar (null = aún no se ha mirado). */
+    private var liveScanSeen: Set<String>? = null
+    private val liveScanDone = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    private fun askLiveBands() {
+        try {
+            val mask = ARCommand.ARCOMMANDS_FLAG_SEQUOIA_CAM_SENSOR_VALUE_RED or ARCommand.ARCOMMANDS_FLAG_SEQUOIA_CAM_SENSOR_VALUE_NEAR_INFRA_RED
+            check(tr("Vista en vivo: bandas rojo + NIR"), controller?.featureSequoiaCam?.sendSetLiveStitchMask(sequoiaId.toByte(), mask.toByte()))
+        } catch (t: Throwable) { log(trf("Vista en vivo: %1\$s", t.message)) }
+    }
+
+    /**
+     * Cada segundo pide releer lo que el SDK tiene guardado de la Sequoia. A los 3 s sin confirmación de sesión manda
+     * las bandas igualmente y, desde los 6 s, mira cada 8 s en el FTP del dron si aparecen imágenes.
+     * Termina 20 s después de aterrizar (mínimo 100 s, para la prueba en tierra) o a los 40 min.
+     */
+    private fun liveWatch(gen: Int, t0: Long, tick: Int = 1, groundTicks: Int = 0) {
+        main.postDelayed({
+            if (gen != liveGen || controller == null) return@postDelayed
+            liveReadDue = true
+            val noSession = livePath == null
+            if (tick == 3 && noSession) { log(tr("Vista en vivo: el dron no ha confirmado la sesión; pido las bandas igualmente.")); askLiveBands() }
+            if (tick >= 6 && (tick - 6) % 8 == 0 && (noSession || liveByFtp || lastLiveId < 0) && !liveScanning) {
+                liveScanning = true
+                val first = liveScanSeen == null
+                val dir = livePath
+                liveExec.execute { try { scanLive(dir, first) } finally { liveScanning = false } }
+            }
+            val ground = if (telemetry.flyingStateRaw == 0) groundTicks + 1 else 0
+            if ((tick > 100 && ground > 20) || tick > 2400) {
+                if (lastLiveId < 0 && liveScanDone.isEmpty())
+                    log(trf("Vista en vivo: terminado sin imágenes. Sesión %1\$s; avisos de la Sequoia: %2\$s",
+                        if (livePath != null) tr("ABIERTA") else tr("sin confirmar"),
+                        liveSeenKeys.joinToString { it.substringAfter("_SEQUOIA_CAM_") }.ifEmpty { "—" }))
+                return@postDelayed
+            }
+            liveWatch(gen, t0, tick + 1, ground)
+        }, 1000)
+    }
+
+    /** Conexión FTP al almacenamiento del dron (la misma vía que la descarga); se cierra siempre. */
+    private fun <T> withDroneFtp(block: (ARUtilsManager) -> T): T? {
+        val m = mode
+        val port = if (m == Mode.SKYCONTROLLER2_WIFI) ARUtilsManager.FTP_GENERIC_SKY else ARUtilsManager.FTP_GENERIC
+        val ftp = ARUtilsManager()
+        try {
+            val e = if (m.usb) {
+                val mux = UsbMux.mux ?: throw IllegalStateException(tr("canal USB cerrado"))
+                val ref = mux.newMuxRef()
+                try { ftp.initWifiFtp(ref, "drone", port, ARUtilsManager.FTP_ANONYMOUS, "") } finally { ref.release() }
+            } else ftp.initWifiFtp(m.ip, port, ARUtilsManager.FTP_ANONYMOUS, "")
+            if (e != ARUTILS_ERROR_ENUM.ARUTILS_OK) { log(trf("Vista en vivo: FTP no disponible (%1\$s)", e)); return null }
+            try { return block(ftp) } finally { try { ftp.closeWifiFtp() } catch (_: Throwable) {} }
+        } catch (t: Throwable) {
+            log(trf("Vista en vivo: %1\$s: %2\$s", t.javaClass.simpleName, t.message)); return null
+        } finally { try { ftp.dispose() } catch (_: Throwable) {} }
+    }
+
+    /** Busca imágenes de vista en vivo en el dron sin esperar avisos. En la primera pasada solo anota lo que ya había. */
+    private fun scanLive(known: String?, first: Boolean) {
+        val found = withDroneFtp { ftp ->
+            fun ls(d: String) = try { FtpList.parse(ftp.ftpListFile(d)) } catch (_: Throwable) { emptyList() }
+            val roots = if (known != null) listOf(known.trimEnd('/')) else {
+                val top = ls(LIVE_ROOT)
+                if (first) log(trf("Vista en vivo: carpetas en el dron: %1\$s", top.joinToString { it.name }.ifEmpty { "—" }))
+                top.filter { it.dir }.flatMap { d ->
+                    ls("$LIVE_ROOT/${d.name}").filter { it.dir && it.name.contains("stitch", true) }.map { "$LIVE_ROOT/${d.name}/${it.name}" }
+                }
+            }
+            if (first && known == null) log(trf("Vista en vivo: carpeta de vista en vivo: %1\$s", roots.joinToString().ifEmpty { tr("no existe") }))
+            val out = ArrayList<Pair<String, String>>()
+            for (r0 in roots) {
+                val l = ls(r0)
+                l.filter { !it.dir && it.isTif && it.size != 0L }.forEach { out.add(r0 to it.name) }
+                l.filter { it.dir }.forEach { d -> ls("$r0/${d.name}").filter { !it.dir && it.isTif && it.size != 0L }.forEach { out.add("$r0/${d.name}" to it.name) } }
+            }
+            out
+        } ?: return
+        val seen = liveScanSeen
+        if (seen == null) {
+            // Lo de NUESTRA sesión nunca es viejo, aunque aparezca en la primera pasada.
+            liveScanSeen = found.filter { !it.first.endsWith("/$liveSession") }.map { "${it.first}/${it.second}" }.toSet()
+            if (found.isNotEmpty()) log(trf("Vista en vivo: %1\$s imagen(es) ya en el dron", found.size))
+        }
+        val old = liveScanSeen ?: emptySet()
+        val news = found.filter { "${it.first}/${it.second}" !in old && "${it.first}/${it.second}" !in liveScanDone }
+        if (news.isEmpty()) return
+        if (lastLiveId >= 0 && !liveByFtp) return   // mientras tanto han empezado a llegar los avisos
+        if (!liveByFtp) { liveByFtp = true; log(tr("Vista en vivo: hay imágenes aunque el dron no avisa; las bajo por FTP (posición aproximada).")) }
+        val t = telemetry; val pos = Triple(t.lat, t.lon, t.altitude); val yaw = t.yawDeg
+        val dir = File(liveDir, liveSession).apply { mkdirs() }
+        for ((d, n) in news) { liveScanDone.add("$d/$n"); downloadLive(d, n, dir, pos, yaw) }
     }
 
     /** El dron avisa de la última imagen lista: se bajan todas las que falten (00001.tif, 00002.tif…), como Pix4D. */
     private fun onLivePicture(id: Int) {
         val path = livePath
         log(trf("Vista en vivo: última imagen lista nº %1\$s", id))
+        if (liveByFtp) return   // ya se están bajando mirando la carpeta
         if (path == null) { log(tr("Vista en vivo: no hay sesión abierta con ruta; no se descarga.")); return }
         if (lastLiveId < 0) lastLiveId = id - 1   // al abrir la sesión: solo lo nuevo
         val t = telemetry
@@ -674,6 +816,9 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                     }
                     if (rows.isNotEmpty()) main.post { try { extraHandler?.invoke(key, rows) } catch (t: Throwable) { log("extra ${key.name}: ${t.javaClass.simpleName}") } }
                 }
+                if (liveReadDue && key.name in ACK_KEYS) { liveReadDue = false; readStoredLive(dc) }
+                if (key.name.contains("_SEQUOIA_CAM_") && liveSeenKeys.add(key.name))
+                    log(trf("Sequoia: primer aviso «%1\$s»", key.name.substringAfter("_SEQUOIA_CAM_")))
                 val argKeys = argKeys[key] ?: return
                 // Ojo: en ARSDK keySet()/entrySet() devuelven null y get(SINGLE_KEY) nunca es null.
                 // Se leen solo los argumentos conocidos, con get(clave), aquí en el hilo nativo
@@ -699,12 +844,42 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
         }
     }
 
+    /**
+     * ARSDK guarda SIEMPRE lo que manda la Sequoia, pero solo avisa si el mensaje trae la marca «último de la lista»
+     * (generateFeatureControllers.py: notify = list_flags & (last|empty)). Si el dron no la pone, no hay aviso: se lee
+     * lo guardado. Se llama solo desde el hilo nativo que recibe los eventos con acuse (el mismo que escribe estos
+     * datos), así que nada puede borrarlos mientras se leen.
+     */
+    private fun readStoredLive(dc: ARDeviceController?) {
+        val c = dc ?: return
+        for (key in STORED_KEYS) {
+            val args = argKeys[key] ?: continue
+            try {
+                val rows = ArrayList<Map<String, Any?>>()
+                for (a in c.getCommandElements(key)?.values ?: continue) {
+                    if (a == null) continue
+                    val m = HashMap<String, Any?>(); for (k in args) m[k] = a.get(k)
+                    if (m.values.any { it != null }) rows.add(m)
+                }
+                if (rows.isEmpty() || rows == liveStored[key]) continue
+                liveStored[key] = rows
+                main.post { handle(key, null, rows) }
+            } catch (t: Throwable) { log(trf("telemetría (%1\$s): %2\$s", key.name, t.javaClass.simpleName)) }
+        }
+    }
+    private val liveStored = java.util.concurrent.ConcurrentHashMap<ARCONTROLLER_DICTIONARY_KEY_ENUM, List<Map<String, Any?>>>()
+    private val STORED_KEYS by lazy { listOf(
+        ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_SESSIONSTATECHANGED,
+        ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_LIVESTITCHMASKCHANGED,
+        ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_LIVESTITCHLASTPICTUREIDCHANGED) }
+
     /** Argumentos que leemos de cada comando. Perezoso: las claves se inicializan tras cargar ARSDK. */
     private val argKeys: Map<ARCONTROLLER_DICTIONARY_KEY_ENUM, List<String>> by lazy {
         mapOf(
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_COMMON_COMMONSTATE_BATTERYSTATECHANGED to listOf(ARFeatureCommon.ARCONTROLLER_DICTIONARY_KEY_COMMON_COMMONSTATE_BATTERYSTATECHANGED_PERCENT),
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_SKYCONTROLLERSTATE_BATTERYCHANGED to listOf(ARFeatureSkyController.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_SKYCONTROLLERSTATE_BATTERYCHANGED_PERCENT),
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTNAMECHANGED to listOf(ARFeatureCommon.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTNAMECHANGED_NAME),
+            ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTVERSIONCHANGED to listOf(ARFeatureCommon.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTVERSIONCHANGED_SOFTWARE),
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_GPSSETTINGSSTATE_GPSFIXSTATECHANGED to listOf(ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_GPSSETTINGSSTATE_GPSFIXSTATECHANGED_FIXED),
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_GPSSTATE_NUMBEROFSATELLITECHANGED to listOf(ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_GPSSTATE_NUMBEROFSATELLITECHANGED_NUMBEROFSATELLITE),
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_FLYINGSTATECHANGED to listOf(ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_FLYINGSTATECHANGED_STATE),
@@ -713,7 +888,9 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                 ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_POSITIONCHANGED_LATITUDE,
                 ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_POSITIONCHANGED_LONGITUDE),
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED to listOf(
-                ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED_YAW),
+                ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED_YAW,
+                ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED_ROLL,
+                ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED_PITCH),
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_SPEEDCHANGED to listOf(
                 ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_SPEEDCHANGED_SPEEDX,
                 ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_SPEEDCHANGED_SPEEDY),
@@ -811,6 +988,8 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                 num(s, ARFeatureCommon.ARCONTROLLER_DICTIONARY_KEY_COMMON_COMMONSTATE_BATTERYSTATECHANGED_PERCENT)?.let { t.battery = it.toInt(); t.droneLinked = true }
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_SKYCONTROLLERSTATE_BATTERYCHANGED ->
                 num(s, ARFeatureSkyController.ARCONTROLLER_DICTIONARY_KEY_SKYCONTROLLER_SKYCONTROLLERSTATE_BATTERYCHANGED_PERCENT)?.let { t.controllerBattery = it.toInt() }
+            ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTVERSIONCHANGED ->
+                (s?.get(ARFeatureCommon.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTVERSIONCHANGED_SOFTWARE) as? String)?.let { droneFw = it; log(trf("Firmware del dron: %1\$s", it)) }
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTNAMECHANGED ->
                 (s?.get(ARFeatureCommon.ARCONTROLLER_DICTIONARY_KEY_COMMON_SETTINGSSTATE_PRODUCTNAMECHANGED_NAME) as? String)?.let {
                     t.productName = it
@@ -838,6 +1017,8 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                 num(s, ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_POSITIONCHANGED_LONGITUDE)?.let { t.lon = it.toDouble() }
             }
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED -> {
+                num(s, ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED_ROLL)?.toDouble()?.let { if (it < 100) t.rollDeg = Math.toDegrees(it) }
+                num(s, ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED_PITCH)?.toDouble()?.let { if (it < 100) t.pitchDeg = Math.toDegrees(it) }
                 // Llega a ~5 Hz: solo redibujar si el rumbo cambia de forma apreciable.
                 val y = num(s, ARFeatureARDrone3.ARCONTROLLER_DICTIONARY_KEY_ARDRONE3_PILOTINGSTATE_ATTITUDECHANGED_YAW)?.toDouble() ?: return
                 val deg = (Math.toDegrees(y) + 360.0) % 360.0
@@ -871,7 +1052,7 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                 if (txt.contains("Sequoia")) t.sequoiaSeen = true
             }
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_RADIOMETRICCALIBSTATUS ->
-                num(s, ARFeatureSequoiaCam.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_RADIOMETRICCALIBSTATUS_VALUE)?.toInt()?.let {
+                num(all.firstOrNull(), ARFeatureSequoiaCam.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_RADIOMETRICCALIBSTATUS_VALUE)?.toInt()?.let {
                     if (!t.sequoiaSeen) log(tr("El dron maneja la Sequoia (responde a su estado de calibración)"))
                     t.sequoiaSeen = true
                     if (it != t.radioCalibStatus) log(tr("Calibración Sequoia: ") + arrayOf("disponible", tr("no disponible"), tr("EN CURSO…")).getOrElse(it) { "estado $it" })
@@ -883,6 +1064,9 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                 val st = if (st0 == opened) 0 else 1
                 val sp = e[ARFeatureSequoiaCam.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_SESSIONSTATECHANGED_SESSION_PATH]?.toString() ?: ""
                 val lp = e[ARFeatureSequoiaCam.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_SESSIONSTATECHANGED_LIVE_STITCH_PATH]?.toString() ?: ""
+                val sig = "$st|$sp|$lp"
+                if (sig == liveSig) continue
+                liveSig = sig
                 log(trf("Sequoia: sesión %1\$s · carpeta %2\$s · vista en vivo %3\$s", if (st == 0) tr("ABIERTA") else tr("cerrada"), sp.ifEmpty { "—" }, lp.ifEmpty { "—" }))
                 if (st == 0 && lp.isNotEmpty()) {
                     // Como Pix4D: la ruta llega como URI; lo que cuenta es su parte de ruta.
@@ -890,10 +1074,7 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
                     liveSession = sp.substringAfterLast('/').ifEmpty { "sesion" }
                     lastLiveId = -1
                     // Bandas para el NDVI: rojo + infrarrojo cercano (igual que Pix4D/ParrotFields).
-                    try {
-                        val mask = ARCommand.ARCOMMANDS_FLAG_SEQUOIA_CAM_SENSOR_VALUE_RED or ARCommand.ARCOMMANDS_FLAG_SEQUOIA_CAM_SENSOR_VALUE_NEAR_INFRA_RED
-                        check(tr("Vista en vivo: bandas rojo + NIR"), controller?.featureSequoiaCam?.sendSetLiveStitchMask(sequoiaId.toByte(), mask.toByte()))
-                    } catch (t: Throwable) { log(trf("Vista en vivo: %1\$s", t.message)) }
+                    askLiveBands()
                 } else if (st != 0) livePath = null
             }
             ARCONTROLLER_DICTIONARY_KEY_ENUM.ARCONTROLLER_DICTIONARY_KEY_SEQUOIA_CAM_LIVESTITCHMASKCHANGED ->
@@ -985,8 +1166,9 @@ class DroneLink(private val ctx: Context, @Volatile override var listener: Liste
         t.alert = -1; t.wind = -1; t.navHomeReason = -1; t.rthBattery = -1; t.motorError = 0
         t.rthOnDisconnect = -1; t.rthOnDisconnectReadOnly = false; t.sensors.clear()
         t.radioCalibStatus = -1; t.radioCalibResult = -1
+        liveGen++; livePath = null; liveSig = ""; liveSeenKeys.clear(); liveStored.clear()
         t.components.clear(); t.navigateHome = "—"; t.extension = ""; t.productName = ""
-        extensionProduct = null
+        extensionProduct = null; droneFw = ""
     }
 
     private fun log(msg: String) {

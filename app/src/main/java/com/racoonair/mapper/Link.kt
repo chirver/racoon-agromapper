@@ -46,6 +46,8 @@ interface Link {
     /** Vídeo en directo: el enlace entrega los fotogramas a [videoSink] mientras esté activado. */
     val supportsVideo: Boolean
     var videoSink: VideoSink?
+    /** Coloca en el mapa una imagen NDVI calculada fuera del enlace (fotos bajadas tras aterrizar). */
+    fun liveTileAdd(t: LiveNdvi.GeoTile) {}
     fun setVideoEnabled(on: Boolean)
     /** Visor propio del SDK (GroundSDK lo decodifica y pinta él). null = usar VideoView con [videoSink]. */
     fun createStreamView(ctx: android.content.Context): android.view.View? = null
